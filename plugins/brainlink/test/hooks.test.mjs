@@ -307,11 +307,11 @@ test('SessionStart: a one-line JSON get_started over the cap is laid out a line 
   assert.match(text, /^workingDomain\.rules \(/m);
   assert.match(text, /^"r1"$/m);
   assert.doesNotMatch(text, /yyy/);
-  assert.equal(text.split('\n').at(-1), `[Brainlink: 1 section was left out to fit the hook limit. get_started({ domain: 'acme' }) (no Brainlink tools: run \`brainlink get_started --domain acme\`) returns them.]`);
+  assert.equal(text.split('\n').at(-1), `[Brainlink: left out to fit the hook limit: you.n. get_started({ domain: 'acme' }) (no Brainlink tools: run \`brainlink get_started --domain acme\`) returns them.]`);
   assert.ok(Buffer.byteLength(text) <= 9500);
 });
 
-test('SessionStart: domain rules, then user rules, then threads and projects; lower sections leave whole', () => {
+test('SessionStart: domain rules, then user rules, then the resume point and projects; lower sections leave whole', () => {
   const started = {
     guidance: 'g',
     you: { facts: 'f'.repeat(6000), rules: ['user-rule'] },
@@ -321,9 +321,9 @@ test('SessionStart: domain rules, then user rules, then threads and projects; lo
   const text = startedWith(started);
   const at = (s) => text.indexOf(s);
   assert.ok(at('domain-rule') > 0 && at('domain-rule') < at('user-rule'));
-  assert.ok(at('user-rule') < at('xxx') && at('xxx') < at('sub-save'));
-  assert.doesNotMatch(text, /ppp|fff/);
-  assert.match(text.split('\n').at(-1), /^\[Brainlink: 2 sections were left out to fit the hook limit\./);
+  assert.ok(at('user-rule') < at('ppp') && at('ppp') < at('sub-save'));
+  assert.doesNotMatch(text, /xxx|fff/);
+  assert.match(text.split('\n').at(-1), /^\[Brainlink: left out to fit the hook limit: workingDomain\.projects, you\.facts\./);
 });
 
 test('SessionStart: a warmhand-sized view keeps every domain rule, whole user rules as fit, and counts the rest', () => {
@@ -345,25 +345,40 @@ test('SessionStart: a warmhand-sized view keeps every domain rule, whole user ru
   const all = [...started.workingDomain.rules, ...started.you.rules].map((r) => r.slug);
   assert.deepEqual(kept, all.slice(0, kept.length));
   assert.ok(kept.includes('dom-19') && kept.length < all.length);
-  // Small sections fill what a left-out rule could not use.
+  // Small sections fill what a left-out rule could not use; rules still outrank the resume point.
   assert.match(text, /^workingDomain\.openThreads: /m);
   const left = all.length - kept.length;
   assert.equal(
     lines.at(-1),
-    `[Brainlink: ${left} binding rules were left out to fit the hook limit, and 2 other sections. Call get_started({ domain: 'acme' }) (no Brainlink tools: run \`brainlink get_started --domain acme\`) now to read them, and follow them before acting.]`,
+    `[Brainlink: ${left} binding rules were left out to fit the hook limit. Call get_started({ domain: 'acme' }) (no Brainlink tools: run \`brainlink get_started --domain acme\`) now to read them, and follow them before acting. Also left out: workingDomain.pickUpHere, guidance, you.email.]`,
   );
 });
 
-test('SessionStart: the cut line is small and fixed, so many left-out sections never push out a rule that fits', () => {
-  // 21 rules (about 8.7 KB) fit beside a fixed note, but not beside one
-  // naming 40 long section names (about 1.6 KB).
+test('SessionStart: a note naming 40 long sections still fits within max, and keeps as many rules as the room allows', () => {
   const rule = (s) => ({ slug: s, content: `${s} says ${'z'.repeat(380 - s.length)}` });
   const started = { workingDomain: { rules: Array.from({ length: 15 }, (_, i) => rule(`dom-${i}`)) }, you: { rules: Array.from({ length: 6 }, (_, i) => rule(`usr-${i}`)) } };
   for (let i = 0; i < 40; i++) started[`a-section-with-a-rather-long-name-${i}`] = 'x'.repeat(10000);
   const text = startedWith(started);
   assert.ok(Buffer.byteLength(text) <= 9500);
-  assert.equal(text.split('\n').filter((l) => l.startsWith('{"slug":')).length, 21);
-  assert.match(text.split('\n').at(-1), /^\[Brainlink: 40 sections were left out to fit the hook limit\./);
+  const kept = text.split('\n').filter((l) => l.startsWith('{"slug":')).length;
+  assert.ok(kept > 10 && kept <= 21);
+  const last = text.split('\n').at(-1);
+  assert.match(last, /^\[Brainlink: (\d+ binding rules were left out to fit the hook limit\. Call .* now to read them, and follow them before acting\. 40 other sections were left out|40 sections were left out to fit the hook limit)/);
+});
+
+test('fitView: 300 long section names never push the note past max; it counts them instead', () => {
+  const view = { workingDomain: { rules: ['r1'] }, you: { rules: ['u1'] } };
+  for (let i = 0; i < 300; i++) view[`a-section-with-a-rather-long-name-${i}`] = 'x'.repeat(500);
+  for (const max of [3000, 9500]) {
+    const text = fitView(view, 'acme', 'HEADER', max);
+    assert.ok(Buffer.byteLength(text) <= max);
+    assert.ok(text.startsWith('HEADER\nworkingDomain.rules ('));
+    assert.match(text, /^"r1"$/m);
+    assert.match(text, /^"u1"$/m);
+    const last = text.split('\n').at(-1);
+    assert.match(last, /^\[Brainlink: \d+ sections were left out to fit the hook limit\./);
+    assert.ok(Buffer.byteLength(last) < 500);
+  }
 });
 
 test('fitView: a rule heading that does not fit takes its rules with it', () => {
@@ -371,14 +386,60 @@ test('fitView: a rule heading that does not fit takes its rules with it', () => 
   // rule leaves 30 bytes: room for the user rule's line, not its heading.
   const header = 'h';
   const title = 'workingDomain.rules (binding here; they win over you.rules on conflict):';
-  const note = (rules) => `[Brainlink: ${rules} binding rule${rules === 1 ? ' was' : 's were'} left out to fit the hook limit, and 1 other section. Call get_started({ domain: 'acme' }) (no Brainlink tools: run \`brainlink get_started --domain acme\`) now to read them, and follow them before acting.]`;
+  const note = (rules) => `[Brainlink: ${rules} binding rule${rules === 1 ? ' was' : 's were'} left out to fit the hook limit. Call get_started({ domain: 'acme' }) (no Brainlink tools: run \`brainlink get_started --domain acme\`) now to read them, and follow them before acting. Also left out: big.]`;
   const left = 9500 - Buffer.byteLength(note(2)) - 1 - 2 - (title.length + 1) - 30;
   const content = 'z'.repeat(left - 1 - JSON.stringify({ slug: 'd', content: '' }).length);
-  const view = { workingDomain: { rules: [{ slug: 'd', content }] }, you: { rules: [{ slug: 'u', content: 'c' }] }, big: 'x'.repeat(10000) };
+  const view = { workingDomain: { rules: [{ slug: 'd', content }, { slug: 'd2', content: 'z'.repeat(2000) }] }, you: { rules: [{ slug: 'u', content: 'c' }] }, big: 'x'.repeat(10000) };
   const text = fitView(view, 'acme', header, 9500);
   assert.match(text, /"slug":"d"/);
   assert.doesNotMatch(text, /"slug":"u"|^you\.rules/m);
-  assert.equal(text.split('\n').at(-1), note(1));
+  assert.doesNotMatch(text, /"slug":"d2"/);
+  assert.equal(text.split('\n').at(-1), note(2));
+});
+
+test('SessionStart: the resume point (pickUpHere) outranks small low-value sections, and the note names what was left out', () => {
+  const started = {
+    guidance: 'g',
+    you: { profile: 'y'.repeat(8000), rules: ['user-rule'] },
+    workingDomain: {
+      rules: ['domain-rule'],
+      pickUpHere: { slug: 'resume', content: 'p'.repeat(2500) },
+      topGoals: 't'.repeat(8000),
+      openThreads: [{ slug: 'open-q', question: 'Why?' }],
+    },
+    otherDomains: ['a', 'b'],
+  };
+  const text = startedWith(started);
+  assert.match(text, /^workingDomain\.pickUpHere: /m);
+  assert.match(text, /^workingDomain\.openThreads: /m);
+  assert.match(text, /^otherDomains: /m);
+  assert.doesNotMatch(text, /yyy|ttt/);
+  assert.equal(
+    text.split('\n').at(-1),
+    `[Brainlink: left out to fit the hook limit: you.profile, workingDomain.topGoals. get_started({ domain: 'acme' }) (no Brainlink tools: run \`brainlink get_started --domain acme\`) returns them.]`,
+  );
+  assert.ok(Buffer.byteLength(text) <= 9500);
+});
+
+test('fitView: order after the rules, a many-name note never overflows max', () => {
+  const view = {
+    workingDomain: { rules: ['r'], alsoLeftOff: 'a', lastWrite: 'l', checkpoints: 'c', pickUpHere: 'p', openThreads: 'o' },
+    guidance: 'g',
+    skills: 's',
+    extra: 'e',
+  };
+  const whole = fitView(view, 'acme', 'h', 9500).split('\n').map((l) => l.split(':')[0]);
+  assert.deepEqual(whole.slice(4), ['workingDomain.pickUpHere', 'workingDomain.openThreads', 'workingDomain.checkpoints', 'skills', 'workingDomain.lastWrite', 'guidance', 'workingDomain.alsoLeftOff', 'extra']);
+  const big = { workingDomain: { rules: ['r'] } };
+  for (let i = 0; i < 60; i++) big[`section-${i}`] = 'x'.repeat(300);
+  for (const max of [1200, 2000, 5000, 9500]) {
+    const text = fitView(big, 'acme', 'h', max);
+    assert.ok(Buffer.byteLength(text) <= max, String(max));
+    const kept = new Set(text.split('\n').filter((l) => l.startsWith('section-')).map((l) => l.split(':')[0]));
+    const m = text.split('\n').at(-1).match(/limit: (.*)\. get_started/);
+    const named = m ? m[1].split(', ') : Object.keys(big).filter((k) => k.startsWith('section-') && !kept.has(k)); // a long list is counted, not named
+    assert.deepEqual([...kept, ...named].sort(), Object.keys(big).filter((k) => k !== 'workingDomain').sort());
+  }
 });
 
 test('SessionStart: a view that fits comes whole, with no cut line', () => {
@@ -387,8 +448,8 @@ test('SessionStart: a view that fits comes whole, with no cut line', () => {
     'workingDomain.rules (binding here; they win over you.rules on conflict):',
     'you.rules (binding in every domain):',
     '{"slug":"u","content":"c"}',
-    'guidance: "g"',
     'workingDomain.pickUpHere: null',
+    'guidance: "g"',
   ]);
 });
 
@@ -408,10 +469,65 @@ test('PostToolUse: shipped work gets a one-line nudge, never a block, then 30 qu
   const state = join(e.data, 'nudge-st.json');
   assert.equal(statSync(state).mode & 0o777, 0o600);
   assert.equal(postRun(e, bash('git push')).out, ''); // nudged a moment ago
-  assert.ok(nudged(postRun(e, bash('gh pr merge 5')))); // a merge always gets one
+  assert.equal(postRun(e, bash('gh pr merge 5')).out, ''); // a merge is no exception
   assert.equal(postRun(e, bash('git commit -m y')).out, '');
-  writeFileSync(state, JSON.stringify({ at: Date.now() - 31 * 60_000 }));
+  mark(e, 'nudge', 31);
   assert.ok(nudged(postRun(e, bash('git commit -m y'))));
+});
+
+// A marker file's mtime is the state: set it `min` minutes in the past.
+const markFile = (e, kind) => join(e.data, `${kind}-st.json`);
+const mark = (e, kind, min) => {
+  mkdirSync(e.data, { recursive: true });
+  writeFileSync(markFile(e, kind), '{}');
+  const t = new Date(Date.now() - min * 60_000);
+  utimesSync(markFile(e, kind), t, t);
+};
+
+test('PostToolUse: a merge right after a nudge is quiet', () => {
+  const e = env({ stub: false });
+  assert.ok(nudged(postRun(e, bash('git push'))));
+  assert.equal(postRun(e, bash('gh pr merge 5')).out, '');
+});
+
+test('PostToolUse: a Brainlink write silences the nudge for 15 minutes, a read does not', () => {
+  const e = env({ stub: false });
+  const w = postRun(e, { tool_name: 'mcp__claude_ai_brainlink__save', tool_input: {} });
+  assert.equal(w.out, '');
+  assert.ok(existsSync(markFile(e, 'wrote')));
+  assert.equal(postRun(e, bash('git commit -m x')).out, '');
+  mark(e, 'wrote', 5);
+  assert.equal(postRun(e, bash('git commit -m x')).out, '');
+  mark(e, 'wrote', 16);
+  assert.ok(nudged(postRun(e, bash('git commit -m x'))));
+  const r = env({ stub: false });
+  postRun(r, { tool_name: 'mcp__claude_ai_brainlink__search', tool_input: {} });
+  assert.equal(existsSync(markFile(r, 'wrote')), false);
+  assert.ok(nudged(postRun(r, bash('git commit -m x'))));
+});
+
+test('PostToolUse: a brainlink CLI write counts, a CLI read or a mention does not', () => {
+  const e = env({ stub: false });
+  assert.equal(postRun(e, bash('brainlink save --domain acme "x"')).out, '');
+  assert.ok(existsSync(markFile(e, 'wrote')));
+  const r = env({ stub: false });
+  postRun(r, bash('brainlink search foo'));
+  postRun(r, bash('echo brainlink save'));
+  assert.equal(existsSync(markFile(r, 'wrote')), false);
+});
+
+test('PostToolUse: a commit whose message has a `brainlink save` line still nudges and records no write', () => {
+  const e = env({ stub: false });
+  assert.ok(nudged(postRun(e, bash('git commit -m "$(cat <<EOF\nship\nbrainlink save notes\nEOF\n)"'))));
+  assert.equal(existsSync(markFile(e, 'wrote')), false);
+});
+
+test('PostToolUse: a subagent Brainlink write records nothing', () => {
+  const e = env({ stub: false });
+  const r = postRun(e, { tool_name: 'mcp__claude_ai_brainlink__save', tool_input: {}, agent_id: 'a1' });
+  assert.equal(r.out, '');
+  assert.equal(existsSync(markFile(e, 'wrote')), false);
+  assert.equal(existsSync(markFile(e, 'nudge')), false);
 });
 
 test('PostToolUse: an MCP call that changes something elsewhere, or a user answer, gets the nudge', () => {
@@ -441,11 +557,11 @@ test('PostToolUse: an MCP call that changes something elsewhere, or a user answe
   }
 });
 
-test('PostToolUse: a Brainlink write does not silence the next nudge; subagents get none', () => {
+test('PostToolUse: a Brainlink write silences the next nudge for 15 minutes; subagents get none', () => {
   const e = env({ stub: false });
   assert.equal(postRun(e, { tool_name: 'mcp__claude_ai_brainlink__open_thread', tool_input: {} }).out, '');
   assert.equal(postRun(e, bash('brainlink save -')).out, '');
-  assert.ok(nudged(postRun(e, bash('git commit -m feat')))); // the write came before the work
+  assert.equal(postRun(e, bash('git commit -m feat')).out, ''); // the session is writing
   const sub = env({ stub: false });
   for (const agent_type of ['general-purpose', 'bench-receiver-cli']) {
     assert.equal(postRun(sub, { ...bash('git commit -m x'), agent_id: 'a1', agent_type }).out, '', agent_type);
