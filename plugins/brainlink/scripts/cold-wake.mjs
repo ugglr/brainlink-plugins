@@ -3,8 +3,8 @@
 // before the wake, but SendMessage resumes the agent inside the call, so the
 // context lands after it: a receipt for this wake and advice for the next one.
 // Never blocks; no network, no state files. Targets resolve by raw agent id
-// only: a subagent's meta.json records no name.
-import { openSync, readSync, fstatSync, closeSync, readFileSync } from 'node:fs';
+// only, a deliberate scope (meta.json records a name only for named agents).
+import { openSync, readSync, fstatSync, closeSync, readFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { readInput, emit, failOpen, CAP_BYTES } from './lib.mjs';
 
@@ -69,7 +69,8 @@ failOpen(() => {
     ? ` (the rewrite alone about $${((last.context * (last.oneHour ? 2 : 1.25) * price) / 1e6).toFixed(2)} at API prices)`
     : '';
   const type = String(meta.agentType ?? '');
-  const worktree = typeof meta.worktreePath === 'string' && meta.worktreePath ? `; its uncommitted work is in ${meta.worktreePath}` : '';
+  // A kept worktree had changes (commits or edits); a path removed since is not named.
+  const worktree = typeof meta.worktreePath === 'string' && meta.worktreePath && existsSync(meta.worktreePath) ? `; its worktree is ${meta.worktreePath}` : '';
   const advice = type.startsWith('dad') || type.includes('review')
     ? 'For a fresh re-review, give it the prior verdict verbatim and the commit it reviewed; fresh re-reviews are unmeasured.'
     : `For the next round on a cold agent this size, a fresh agent briefed with the findings and file paths measured cheaper per fix round (quality unproven)${worktree}.`;

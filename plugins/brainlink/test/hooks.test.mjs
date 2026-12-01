@@ -674,10 +674,14 @@ test('cold-wake: a finished, cold, large subagent gets a receipt with idle, toke
   assert.ok(Buffer.byteLength(text) <= 400, `${Buffer.byteLength(text)} bytes`);
 });
 
-test('cold-wake: a worktree implementer is told where its uncommitted work is', () => {
+test('cold-wake: a worktree implementer is told its worktree while it exists', () => {
   const e = env({ stub: false });
-  coldAgent(e, { meta: { ...IMPLEMENTER, worktreePath: '/repo/.claude/worktrees/a' } });
-  assert.match(ctx(wake(e, 'a1b2c3').out), /\(quality unproven\); its uncommitted work is in \/repo\/\.claude\/worktrees\/a\.$/);
+  coldAgent(e, { meta: { ...IMPLEMENTER, worktreePath: '/repo/.claude/worktrees/gone' } });
+  assert.match(ctx(wake(e, 'a1b2c3').out), /\(quality unproven\)\.$/);
+  const wt = join(e.root, 'wt');
+  mkdirSync(wt);
+  coldAgent(e, { meta: { ...IMPLEMENTER, worktreePath: wt } });
+  assert.ok(ctx(wake(e, 'a1b2c3').out).endsWith(`(quality unproven); its worktree is ${wt}.`));
 });
 
 test('cold-wake: a 1-hour cache waits 60 minutes and prices the rewrite at 2x; the model comes from the transcript', () => {
@@ -700,7 +704,7 @@ test('cold-wake: a gate reviewer gets re-review advice with no measured claim; a
   assert.match(text, / For a fresh re-review, give it the prior verdict verbatim and the commit it reviewed; fresh re-reviews are unmeasured\.$/);
   assert.doesNotMatch(text, /measured cheaper|\$/); // meta's model is not used
   coldAgent(e, { meta: { agentType: 'pr-review-lens', finished: true, worktreePath: '/w' } });
-  assert.doesNotMatch(ctx(wake(e, 'a1b2c3').out), /measured cheaper|uncommitted/);
+  assert.doesNotMatch(ctx(wake(e, 'a1b2c3').out), /measured cheaper|worktree/);
 });
 
 test('cold-wake: an API-error ending (<synthetic> or zero usage) is skipped for the last real entry', () => {
@@ -735,4 +739,3 @@ test('cold-wake: silent when running, warm, small, unresolvable, malformed or a 
   assert.equal(r.out, '');
   assert.equal(e.run('cold-wake.mjs', 'garbage').out, '');
 });
-
