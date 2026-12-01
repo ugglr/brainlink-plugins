@@ -522,6 +522,17 @@ test('SessionStart: no asks on clear, resume or compact, in an SDK run, with no 
   assert.match(ctx(startRun(e, 'startup', current, { STUB_MODE: 'fail' }).out), new RegExp(`^Brainlink \\(acme\\): call get_started.*\\n${ASKS}`));
 });
 
+test('SessionStart: `!` shell commands and bare paste placeholders are not asks; `#` is', () => {
+  const e = env();
+  const rows = [
+    ['!git status', 'prev', 2.3 * HOUR],
+    ['#637 review this', 'prev', 2.2 * HOUR],
+    ['[Pasted text #1 +20 lines]', 'prev', 2.1 * HOUR],
+    ['! ls -la', 'prev', 2 * HOUR],
+  ];
+  assert.deepEqual(asksOf(ctx(startRun(e, 'startup', history(e, rows)).out)).split('\n').slice(1), ['- #637 review this']);
+});
+
 test('SessionStart: the asks block survives a full-size get_started', () => {
   const e = env();
   const current = history(e, ROWS);
@@ -537,15 +548,15 @@ test('SessionStart: the asks block survives a full-size get_started', () => {
 const ERR = 'Exit code 1\nnpm ERR! code ENOENT\nzsh: = NOT FOUND';
 const failRun = (e, input = {}, extra = {}) =>
   e.run('post-tool-use-failure.mjs', { session_id: 's', cwd: e.root, hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', error: ERR, ...input }, { ...extra });
-const fixesFile = (e) => join(e.data, 'errorfixes.json');
-const shownOf = (e) => JSON.parse(readFileSync(join(e.data, 'errorfix-s.json'), 'utf8')).shown;
+const fixesFile = (e) => join(e.data, 'errorfix-s.json');
+const shownOf = (e) => JSON.parse(readFileSync(fixesFile(e), 'utf8')).shown;
 const sessionStart = (e, extra = {}) => e.run('session-start.mjs', { session_id: 's', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', ...extra });
 
-test('SessionStart caches backtick needles in one shared file from a whole-brain browse', () => {
+test('SessionStart caches backtick needles per session from one browse across domains', () => {
   const e = env();
   sessionStart(e);
-  const { fetchedAt, fixes } = JSON.parse(readFileSync(fixesFile(e), 'utf8'));
-  assert.ok(Date.now() - fetchedAt < 60_000);
+  const { fixes, shown } = JSON.parse(readFileSync(fixesFile(e), 'utf8'));
+  assert.deepEqual(shown, []);
   assert.deepEqual(fixes.map((f) => [f.slug, f.date, f.needle]), [
     ['zsh-equals', '2026-11-30', 'zsh: = not found'],
     ['npm-enoent', '2026-11-29', 'npm ERR! code ENOENT'],
@@ -555,24 +566,8 @@ test('SessionStart caches backtick needles in one shared file from a whole-brain
   // Cut to 400 bytes on a character boundary: no replacement character.
   assert.ok(Buffer.byteLength(fixes[1].line) <= 400 && fixes[1].line.endsWith('é...') && !fixes[1].line.includes('�'));
   assert.equal(statSync(fixesFile(e)).mode & 0o777, 0o600);
-});
-
-test('SessionStart: the fix cache refreshes hourly; a failed fetch keeps it, an empty answer replaces it', () => {
-  const e = env();
-  const log = join(e.root, 'log');
-  sessionStart(e);
-  const fresh = readFileSync(fixesFile(e), 'utf8');
-  sessionStart(e, { STUB_LOG: log, STUB_MODE: 'nofixes' });
-  assert.equal(readFileSync(fixesFile(e), 'utf8'), fresh); // under an hour old: not fetched
-  assert.ok(!readFileSync(log, 'utf8').includes('error-fix'));
-  const stale = JSON.stringify({ ...JSON.parse(fresh), fetchedAt: Date.now() - 2 * HOUR });
-  writeFileSync(fixesFile(e), stale);
-  sessionStart(e, { STUB_MODE: 'fail' });
-  assert.equal(readFileSync(fixesFile(e), 'utf8'), stale);
-  sessionStart(e, { STUB_MODE: 'nofixes' });
-  assert.deepEqual(JSON.parse(readFileSync(fixesFile(e), 'utf8')).fixes, []);
   const none = env();
-  sessionStart(none, { STUB_MODE: 'fail' });
+  sessionStart(none, { STUB_MODE: 'nofixes' });
   assert.ok(!existsSync(fixesFile(none)));
 });
 
@@ -597,7 +592,8 @@ test('PostToolUseFailure: local needle match, at most 2, each once per agent, wi
     assert.equal(failRun(e, sub).out, '', agent_id);
   }
   assert.ok(shownOf(e).includes('a1:zsh-equals') && shownOf(e).includes('a2:zsh-equals'));
-  assert.equal(statSync(join(e.data, 'errorfix-s.json')).mode & 0o777, 0o600);
+  // The error's whitespace is collapsed as the fix text's is.
+  assert.match(ctx(failRun(e, { agent_id: 'a3', error: 'zsh:  =\n  not found' }).out), /- zsh-equals /);
 });
 
 test('PostToolUseFailure: silent for interrupts, Brainlink tools, bench- agents, no match and no cache', () => {
@@ -614,14 +610,14 @@ test('PostToolUseFailure: silent for interrupts, Brainlink tools, bench- agents,
     assert.equal(r.status, 0);
     assert.equal(r.out, '', JSON.stringify(input));
   }
-  assert.ok(!existsSync(join(e.data, 'errorfix-s.json')));
+  assert.deepEqual(shownOf(e), []);
 });
 
 test('PostToolUseFailure: shown records only the fixes actually emitted under the cap', () => {
   const e = env();
   mkdirSync(e.data, { recursive: true });
   const big = (slug) => ({ slug, date: '2026-11-30', needle: 'code ENOENT', line: `- ${slug} (2026-11-30): ${'x'.repeat(600)}` });
-  writeFileSync(fixesFile(e), JSON.stringify({ fetchedAt: Date.now(), fixes: [big('one'), big('two')] }));
+  writeFileSync(fixesFile(e), JSON.stringify({ fixes: [big('one'), big('two')], shown: [] }));
   assert.match(ctx(failRun(e).out), /- one /);
   assert.deepEqual(shownOf(e), ['main:one']);
   assert.match(ctx(failRun(e).out), /- two /);

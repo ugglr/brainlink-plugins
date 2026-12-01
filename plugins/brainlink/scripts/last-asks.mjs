@@ -30,7 +30,8 @@ export function lastAsks(input) {
       continue;
     }
     if (e?.project !== input.cwd || !e.sessionId || e.sessionId === input.session_id) continue;
-    if (typeof e.display !== 'string' || !e.display.trim() || e.display.startsWith('/')) continue;
+    // Not a slash command, a `!` shell command or a bare paste placeholder.
+    if (typeof e.display !== 'string' || !e.display.trim() || /^[/!]/.test(e.display) || /^\[Pasted text #\d+( \+\d+ lines)?\]$/.test(e.display.trim())) continue;
     if (!(Date.now() - e.timestamp <= MAX_AGE_MS)) continue;
     prompts.push(e);
   }
