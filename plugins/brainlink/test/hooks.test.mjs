@@ -28,7 +28,13 @@ if (a[0] === 'list_tags') {
 }
 if (a[0] === 'search') {
   const tags = a.flatMap((x, i) => (a[i - 1] === '--tags' ? [x] : []));
-  if (tags.length) {
+  if (tags.includes('error-fix')) {
+    out({ items: [
+      { slug: 'far-fix', content: 'unrelated fix', semanticDistance: 0.5 },
+      { slug: 'zsh-equals', content: 'quote a leading = in zsh', semanticDistance: 0.2 },
+      { slug: 'keyword-only', content: 'lexical hit', semanticDistance: null },
+    ] });
+  } else if (tags.length) {
     out({ items: [
       { slug: 'bash-rule', preview: 'use rg not grep', tags: ['when:Bash', 'x'] },
       { slug: 'mcp-rule', preview: 'mcp note', tags: ['when:mcp__x__*'] },
@@ -458,4 +464,108 @@ test('PostToolUse: reads, edits, searches and mentions are not work; no domain o
   const g = postRun(e, 'not json');
   assert.equal(g.status, 0);
   assert.equal(g.out, '');
+});
+
+// A transcript folder: the current session's file, the previous one (`prev`),
+// an older one, and a newer one in a subfolder that must be skipped.
+const user = (content, extra = {}) => JSON.stringify({ type: 'user', message: { role: 'user', content }, ...extra });
+const human = { origin: { kind: 'human' } };
+function transcripts(e, prevAgeMs) {
+  const dir = join(e.root, 'projects');
+  mkdirSync(join(dir, 'sub'), { recursive: true });
+  const at = (f, ms) => utimesSync(f, new Date(Date.now() - ms), new Date(Date.now() - ms));
+  const older = join(dir, 'older.jsonl');
+  writeFileSync(older, user('older ask', human) + '\n');
+  at(older, prevAgeMs + 60_000);
+  writeFileSync(join(dir, 'sub', 'agent.jsonl'), user('subagent ask', human) + '\n');
+  const prev = join(dir, 'prev.jsonl');
+  writeFileSync(prev, [
+    user('ask one', human),
+    user('a meta note', { isMeta: true }),
+    user([{ type: 'tool_result', tool_use_id: 't', content: 'tool output' }], { toolUseResult: {} }),
+    user('<system-reminder>a reminder</system-reminder>'),
+    user('<command-name>/effort</command-name>'),
+    user('<local-command-stdout>Set effort</local-command-stdout>'),
+    user('<task-notification><summary>done</summary></task-notification>', { origin: { kind: 'task-notification' } }),
+    user('This session is being continued from a previous conversation', { isCompactSummary: true }),
+    user('ask two ' + 'w'.repeat(500), human),
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'reply' }] } }),
+    user([{ type: 'text', text: 'ask three' }, { type: 'image', source: {} }], human),
+    user('ask four\n<system-reminder>hook said so</system-reminder>', human),
+    'not json',
+  ].join('\n') + '\n');
+  at(prev, prevAgeMs);
+  const current = join(dir, 'current.jsonl');
+  writeFileSync(current, user('this session', human) + '\n');
+  return current;
+}
+const startRun = (e, source, transcript_path, extra = {}) =>
+  e.run('session-start.mjs', { session_id: 's', cwd: e.root, source, transcript_path }, { BRAINLINK_DOMAIN: 'acme', ...extra });
+const asksOf = (text) => text.slice(text.indexOf('Your previous session'));
+
+test('SessionStart: a fresh session gets the last 3 typed asks of the previous transcript, wrappers left out', () => {
+  const e = env();
+  const current = transcripts(e, 2 * 3600_000);
+  for (const source of ['startup', 'clear']) {
+    const text = ctx(startRun(e, source, current).out);
+    assert.match(text, /^Brainlink get_started \(acme\)/);
+    const lines = asksOf(text).split('\n');
+    assert.match(lines[0], /^Your previous session in this directory \(last active 2 hours ago\) ended with these asks\. Check what is done before you continue:$/);
+    assert.deepEqual(lines.slice(1), [`- ask two ${'w'.repeat(292)}...`, '- ask three', '- ask four']);
+  }
+  assert.doesNotMatch(ctx(startRun(e, 'startup', current).out), /ask one|meta note|tool output|reminder|effort|summary|continued|subagent ask|older ask|this session/);
+});
+
+test('SessionStart: no asks on resume or compact, with no domain, or with no recent transcript; a live one is flagged', () => {
+  const e = env();
+  const current = transcripts(e, 2 * 3600_000);
+  for (const source of ['resume', 'compact']) assert.doesNotMatch(startRun(e, source, current).out, /previous session/, source);
+  assert.doesNotMatch(e.run('session-start.mjs', { session_id: 's', cwd: e.root, source: 'startup', transcript_path: current }).out, /previous session/);
+  const stale = env();
+  assert.doesNotMatch(startRun(stale, 'startup', transcripts(stale, 8 * 864e5)).out, /previous session/);
+  const live = env();
+  assert.match(ctx(startRun(live, 'startup', transcripts(live, 60_000)).out), /continue: It was active minutes ago, so it may still be running in parallel\.\n- ask two/);
+  // The CLI down: the asks still follow the one get_started line.
+  assert.match(ctx(startRun(e, 'startup', current, { STUB_MODE: 'fail' }).out), /^Brainlink \(acme\): call get_started.*\nYour previous session/);
+});
+
+test('SessionStart: the asks block survives a full-size get_started', () => {
+  const e = env();
+  const current = transcripts(e, 2 * 3600_000);
+  const rule = (s) => ({ slug: s, content: `${s} says ${'z'.repeat(370 - s.length)}` });
+  const started = { workingDomain: { rules: Array.from({ length: 30 }, (_, i) => rule(`dom-${i}`)), pickUpHere: 'p'.repeat(4000) }, you: { rules: [rule('usr')] } };
+  writeFileSync(join(e.root, 'bin', 'brainlink'), `#!${process.execPath}\nconsole.log(${JSON.stringify(JSON.stringify(started))});\n`);
+  const text = ctx(startRun(e, 'startup', current).out);
+  assert.ok(Buffer.byteLength(text) <= 9500);
+  assert.match(text, /binding rules were left out/);
+  assert.match(text, /\n- ask three\n- ask four$/);
+});
+
+const failRun = (e, input, extra = {}) =>
+  e.run('post-tool-use-failure.mjs', { session_id: 'sf', cwd: e.root, hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', error: 'Exit code 1\nzsh: = not found in /Users/x/repo/a.ts at 0xdeadbeef1 line 42 "--include=*.ts"', ...input }, { BRAINLINK_DOMAIN: 'acme', ...extra });
+
+test('PostToolUseFailure: a close error-fix memory is injected once per session; a far or keyword-only one never', () => {
+  const e = env();
+  const log = join(e.root, 'log');
+  const r = failRun(e, {}, { STUB_LOG: log });
+  assert.equal(r.status, 0);
+  assert.equal(JSON.parse(r.out).hookSpecificOutput.hookEventName, 'PostToolUseFailure');
+  assert.equal(ctx(r.out), 'Brainlink: a fix saved for an error like this:\n- zsh-equals: quote a leading = in zsh');
+  const call = JSON.parse(readFileSync(log, 'utf8').trim());
+  assert.deepEqual(call.slice(0, 5), ['search', '--domain', 'acme', '--tags', 'error-fix']);
+  assert.equal(call[call.indexOf('--q') + 1], 'zsh: = not found in at line include=*.ts');
+  assert.equal(statSync(join(e.data, 'errorfix-sf.json')).mode & 0o777, 0o600);
+  assert.equal(failRun(e, { agent_id: 'a1', agent_type: 'general-purpose' }).out, ''); // shown already, subagents share the session
+  assert.ok(ctx(failRun(e, { session_id: 'other', agent_id: 'a1', agent_type: 'general-purpose' }).out)); // a subagent gets one too
+});
+
+test('PostToolUseFailure: silent for bench- agents, with no domain, and when the CLI fails', () => {
+  const e = env();
+  const log = join(e.root, 'log');
+  assert.equal(failRun(e, { agent_id: 'a1', agent_type: 'bench-receiver-cli' }, { STUB_LOG: log }).out, '');
+  assert.equal(e.run('post-tool-use-failure.mjs', { session_id: 'sf', cwd: e.root, error: 'boom' }, { STUB_LOG: log }).out, '');
+  assert.ok(!existsSync(log)); // neither reached the CLI
+  const r = failRun(e, {}, { STUB_MODE: 'fail' });
+  assert.equal(r.status, 0);
+  assert.equal(r.out, '');
 });

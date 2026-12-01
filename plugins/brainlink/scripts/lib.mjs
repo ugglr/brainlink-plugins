@@ -178,7 +178,7 @@ export function domainState(cwd) {
 }
 
 
-// The `items` of a search result: [{ slug, preview, tags, ... }]. Non-JSON gives [].
+// The `items` of a search result: [{ slug, preview or content, tags, ... }]. Non-JSON gives [].
 export function parseItems(raw) {
   try {
     const items = JSON.parse(raw)?.items;
@@ -188,8 +188,9 @@ export function parseItems(raw) {
   }
 }
 
+// A short memory comes whole as `content`, a long one as a `preview`.
 export function hitLine(h) {
-  const text = String(h.preview ?? '').replace(/\s+/g, ' ').trim();
+  const text = String(h.preview ?? h.content ?? '').replace(/\s+/g, ' ').trim();
   return text ? `- ${h.slug ?? ''}: ${text}` : '';
 }
 
