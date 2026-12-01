@@ -574,6 +574,19 @@ test('SessionStart caches backtick needles per session from one browse across do
   assert.ok(!existsSync(fixesFile(none)));
 });
 
+test('SessionStart keeps a session\'s fixes and shown across compact and resume; a failed fetch retries', () => {
+  const e = env();
+  sessionStart(e, { STUB_MODE: 'fail' });
+  assert.ok(!existsSync(fixesFile(e)));
+  sessionStart(e); // the next compact or resume retries the fetch
+  assert.equal(JSON.parse(readFileSync(fixesFile(e), 'utf8')).fixes.length, 3);
+  failRun(e);
+  const shown = shownOf(e);
+  assert.ok(shown.length);
+  sessionStart(e, { STUB_MODE: 'fail' }); // a later compact or resume keeps both
+  assert.deepEqual(shownOf(e), shown);
+});
+
 test('PostToolUseFailure: local needle match, at most 2, each once per agent, with no CLI', () => {
   const e = env();
   sessionStart(e);
