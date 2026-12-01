@@ -1,7 +1,9 @@
-// PreToolUse on SendMessage: a subagent idle past its prompt cache TTL gets its
-// whole context rewritten by the next message. When that context is large, say
-// so and what it costs. Informs only, never blocks; no network, no state files.
-// Targets resolve by raw agent id only: a subagent's meta.json records no name.
+// PreToolUse on SendMessage: a finished subagent idle past its prompt cache TTL
+// gets its whole context rewritten by the message. The mtime must be read here,
+// before the wake, but SendMessage resumes the agent inside the call, so the
+// context lands after it: a receipt for this wake and advice for the next one.
+// Never blocks; no network, no state files. Targets resolve by raw agent id
+// only: a subagent's meta.json records no name.
 import { openSync, readSync, fstatSync, closeSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { readInput, emit, failOpen, CAP_BYTES } from './lib.mjs';
@@ -23,7 +25,8 @@ function tail(path) {
   }
 }
 
-// The last assistant entry's usage and model, and whether any entry wrote to the 1 hour cache.
+// The last real assistant entry's context and model (an API-error ending is
+// <synthetic> or has zero usage), and whether any entry wrote to the 1 hour cache.
 function lastUsage(text) {
   let last = null;
   let oneHour = false;
@@ -35,9 +38,11 @@ function lastUsage(text) {
       continue; // the cut first line, or garbage
     }
     const u = e?.type === 'assistant' ? e.message?.usage : null;
-    if (!u) continue;
+    if (!u || e.message.model === '<synthetic>') continue;
+    const context = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+    if (context === 0) continue;
     if ((u.cache_creation?.ephemeral_1h_input_tokens ?? 0) > 0) oneHour = true;
-    last = { usage: u, model: e.message.model };
+    last = { context, model: String(e.message.model ?? '') };
   }
   return last && { ...last, oneHour };
 }
@@ -49,32 +54,28 @@ failOpen(() => {
   if (String(caller ?? '').startsWith('bench-')) return;
   if (!tp || !sid || !/^[\w-]+$/.test(sid) || typeof to !== 'string' || !/^a[0-9a-f]+$/.test(to)) return;
   const base = join(dirname(tp), sid, 'subagents', `agent-${to}`);
+  const meta = JSON.parse(readFileSync(`${base}.meta.json`, 'utf8'));
+  if (meta?.finished !== true) return; // a running agent mid-tool has a stale mtime, not a cold cache
   const { text, mtimeMs } = tail(`${base}.jsonl`);
   const last = lastUsage(text);
   if (!last) return;
-  const u = last.usage;
-  const context = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
   const ttlMin = last.oneHour ? 60 : 5;
   const idleMin = Math.floor((Date.now() - mtimeMs) / 60000);
-  if (idleMin < ttlMin || context < MIN_CONTEXT) return;
+  if (idleMin < ttlMin || last.context < MIN_CONTEXT) return;
 
-  let meta = {};
-  try {
-    meta = JSON.parse(readFileSync(`${base}.meta.json`, 'utf8')) ?? {};
-  } catch {
-    /* no meta: no model fallback, not a reviewer */
-  }
-  const model = String(last.model || meta.model || meta.pickedEffortModel || '');
-  const price = Object.entries(PRICE_PER_M).find(([k]) => model.includes(k))?.[1];
-  const k = Math.round(context / 1000);
-  const dollars = price ? ` (about $${((context * (last.oneHour ? 2 : 1.25) * price) / 1e6).toFixed(2)} at API prices)` : '';
+  const price = Object.entries(PRICE_PER_M).find(([name]) => last.model.includes(name))?.[1];
+  const k = Math.round(last.context / 1000);
+  const dollars = price
+    ? ` (the rewrite alone about $${((last.context * (last.oneHour ? 2 : 1.25) * price) / 1e6).toFixed(2)} at API prices)`
+    : '';
   const type = String(meta.agentType ?? '');
+  const worktree = typeof meta.worktreePath === 'string' && meta.worktreePath ? `; its uncommitted work is in ${meta.worktreePath}` : '';
   const advice = type.startsWith('dad') || type.includes('review')
-    ? 'if you start a fresh reviewer instead, give it the prior verdict and its blockers and ask for a delta review.'
-    : 'otherwise spawn a fresh agent briefed with the findings and file paths.';
+    ? 'For a fresh re-review, give it the prior verdict verbatim and the commit it reviewed; fresh re-reviews are unmeasured.'
+    : `For the next round on a cold agent this size, a fresh agent briefed with the findings and file paths measured cheaper per fix round (quality unproven)${worktree}.`;
   emit(
     'PreToolUse',
-    `Brainlink: ${to} has been idle ${idleMin} min with ${k}k tokens of context. Its prompt cache lasts ${ttlMin} min, so this message rewrites about ${k}k tokens${dollars}. Fresh agents measured cheaper per fix round; quality unproven. Resume only if its context is worth that; ${advice}`,
+    `Brainlink: this message woke ${to} after ${idleMin} min idle (cache lasts ${ttlMin} min), rewriting about ${k}k tokens${dollars}. ${advice}`,
     CAP_BYTES,
   );
 });
