@@ -2,10 +2,11 @@
 // cache the binding rules for SubagentStart and memories tagged `when:<ToolName>`
 // for PreToolUse, and fixes tagged `error-fix` for PostToolUseFailure. A fresh
 // session also gets the last asks typed in another recent local transcript.
-import { mkdirSync, writeFileSync, chmodSync, readdirSync, statSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, chmodSync, readdirSync, statSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { readInput, brainlink, emit, fitView, capBytes, cutBytes, domainState, parseItems, hitLine, failOpen, SESSION_CAP_BYTES } from './lib.mjs';
 import { lastAsks } from './last-asks.mjs';
+const FIXES_TTL_MS = 3600_000; // errorfixes.json is refetched when older (declared here: failOpen runs before the bottom of the file)
 const deadline = Date.now() + 15000; // one budget for the whole script, under the 20 s hook timeout
 // Each call gets min(its own limit, what is left); null once the budget is gone.
 const call = (args, ownMs) => {
@@ -51,7 +52,7 @@ function cacheSession(sessionId, domain, started) {
   rmSync(rulesFile, { force: true });
   const rules = rulesOnly(started, domain);
   if (rules) writeFileSync(rulesFile, rules, { mode: 0o600 });
-  cacheErrorFixes(join(dataDir, `errorfix-${sessionId}.json`));
+  cacheErrorFixes(join(dataDir, 'errorfixes.json'));
   // list_tags is by frequency and has no prefix filter; 500 is its largest limit.
   const tagItems = parseItems(call(['list_tags', '--domain', domain, '--limit', '500'], 3000) ?? '');
   const whens = [...new Set(tagItems.map((t) => t.tag).filter((t) => /^when:[A-Za-z0-9_.*-]+$/.test(t)))].slice(0, 20);
@@ -93,18 +94,31 @@ function rulesOnly(raw, domain) {
 }
 
 // Fixes tagged `error-fix` from the whole brain (no domain: a shell quirk is
-// not one project's), each with its needle: the first backtick- or
-// double-quoted string of 8+ characters in its text, which PostToolUseFailure
-// looks for in the error, locally. A fix with no needle cannot match and is skipped.
+// not one project's), each with its needle: the first backtick-quoted string of
+// 8+ characters in its text, which PostToolUseFailure looks for in the error,
+// locally. A fix with no needle cannot match and is skipped. One file shared by
+// every session, refreshed at most hourly; a failed fetch keeps the old one,
+// while an empty answer replaces it, so a fix deleted in the brain disappears.
 function cacheErrorFixes(file) {
-  rmSync(file, { force: true });
-  const fixes = [];
-  for (const h of parseItems(call(['search', '--tags', 'error-fix', '--limit', '50'], 3000) ?? '')) {
-    const text = String(h.preview ?? h.content ?? '').replace(/\s+/g, ' ').trim();
-    const m = text.match(/`([^`]{8,})`|"([^"]{8,})"/);
-    if (!h.slug || !m) continue;
-    const date = String(h.createdAt ?? '').slice(0, 10);
-    fixes.push({ slug: h.slug, date, line: cutBytes(`- ${h.slug} (${date}): ${text}`, 400), needle: m[1] ?? m[2] });
+  try {
+    if (Date.now() - JSON.parse(readFileSync(file, 'utf8')).fetchedAt < FIXES_TTL_MS) return;
+  } catch {
+    /* no cache yet, or unreadable: fetch */
   }
-  if (fixes.length) writeFileSync(file, JSON.stringify({ fixes, shown: [] }), { mode: 0o600 });
+  let items;
+  try {
+    items = JSON.parse(call(['search', '--tags', 'error-fix', '--limit', '50'], 6000)).items;
+  } catch {
+    return; // no answer: keep what we have
+  }
+  if (!Array.isArray(items)) return;
+  const fixes = [];
+  for (const h of items) {
+    const text = String(h?.preview ?? h?.content ?? '').replace(/\s+/g, ' ').trim();
+    const needle = text.match(/`([^`]{8,})`/)?.[1];
+    if (!h?.slug || !needle) continue;
+    const date = String(h.createdAt ?? '').slice(0, 10);
+    fixes.push({ slug: h.slug, date, line: cutBytes(`- ${h.slug} (${date}): ${text}`, 400), needle });
+  }
+  writeFileSync(file, JSON.stringify({ fetchedAt: Date.now(), fixes }), { mode: 0o600 });
 }

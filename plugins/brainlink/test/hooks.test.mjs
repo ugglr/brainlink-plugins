@@ -30,11 +30,13 @@ if (a[0] === 'search') {
   const tags = a.flatMap((x, i) => (a[i - 1] === '--tags' ? [x] : []));
   if (tags.includes('error-fix')) {
     if (a.includes('--domain') || a.includes('--q')) process.exit(2); // a browse of the whole brain only
+    if (mode === 'nofixes') { out({ items: [] }); process.exit(0); }
     out({ items: [
       { slug: 'zsh-equals', createdAt: '2026-11-30T10:00:00Z', content: 'zsh prints \`zsh: = not found\` for a bare =; quote it.' },
       { slug: 'short-needle', createdAt: '2026-11-30T10:00:00Z', content: 'only \`ab\` is quoted' },
       { slug: 'no-quote', createdAt: '2026-11-30T10:00:00Z', content: 'plain text' },
-      { slug: 'npm-enoent', createdAt: '2026-11-29T10:00:00Z', content: '"npm ERR! code ENOENT" means ' + '\u00e9'.repeat(300) },
+      { slug: 'double-quoted', createdAt: '2026-11-30T10:00:00Z', content: '"zsh: = not found" in double quotes only' },
+      { slug: 'npm-enoent', createdAt: '2026-11-29T10:00:00Z', content: '\`npm ERR! code ENOENT\` means ' + '\u00e9'.repeat(300) },
       { slug: 'enoent-two', createdAt: '2026-11-28T10:00:00Z', preview: 'Also \`code ENOENT\` means a missing file' },
     ] });
   } else if (tags.length) {
@@ -469,77 +471,60 @@ test('PostToolUse: reads, edits, searches and mentions are not work; no domain o
   assert.equal(g.out, '');
 });
 
-// A transcript folder: the current session's file; the newest other one, with
-// no human asks (an SDK run); `prev` with them; an older one; and a newer one
-// in a subfolder that must be skipped.
-const user = (content, extra = {}) => JSON.stringify({ type: 'user', message: { role: 'user', content }, ...extra });
-const human = { origin: { kind: 'human' } };
-function transcripts(e, prevAgeMs) {
-  const dir = join(e.root, 'projects');
-  mkdirSync(join(dir, 'sub'), { recursive: true });
-  const at = (f, ms) => utimesSync(f, new Date(Date.now() - ms), new Date(Date.now() - ms));
-  const older = join(dir, 'older.jsonl');
-  writeFileSync(older, user('older ask', human) + '\n');
-  at(older, prevAgeMs + 60_000);
-  writeFileSync(join(dir, 'sub', 'agent.jsonl'), user('subagent ask', human) + '\n');
-  const sdk = join(dir, 'sdk.jsonl');
-  writeFileSync(sdk, [user('sdk prompt'), user('a meta note', { isMeta: true })].join('\n') + '\n');
-  at(sdk, prevAgeMs - 30_000);
-  const prev = join(dir, 'prev.jsonl');
-  writeFileSync(prev, [
-    user('ask one', { ...human, gitBranch: 'main' }),
-    user('a delegate prompt with no origin'),
-    user([{ type: 'tool_result', tool_use_id: 't', content: 'tool output' }], { toolUseResult: {} }),
-    user('<system-reminder>a reminder</system-reminder>'),
-    user('<command-name>/effort</command-name>', human),
-    user('<local-command-stdout>Set effort</local-command-stdout>'),
-    user('<task-notification><summary>done</summary></task-notification>', { origin: { kind: 'task-notification' } }),
-    user('This session is being continued from a previous conversation', { isCompactSummary: true }),
-    user('[Request interrupted by user]', human),
-    user('ask two ' + 'w'.repeat(500), human),
-    JSON.stringify({ type: 'assistant', gitBranch: 'feat/x', message: { content: [{ type: 'text', text: 'reply' }] } }),
-    user([{ type: 'text', text: 'ask three' }, { type: 'image', source: {} }], human),
-    user('ask four\n<system-reminder>hook said so</system-reminder>', human),
-    'not json',
-  ].join('\n') + '\n');
-  at(prev, prevAgeMs);
-  const current = join(dir, 'current.jsonl');
-  writeFileSync(current, user('this session', human) + '\n');
-  return current;
+// Claude Code's prompt history beside a projects folder, as the real file
+// writes it: display, pastedContents, timestamp, project, sessionId.
+const HOUR = 3600_000;
+function history(e, rows) {
+  const dir = join(e.root, 'config');
+  mkdirSync(join(dir, 'projects', 'p'), { recursive: true });
+  const line = ([display, sessionId, ageMs, project = e.root]) => JSON.stringify({ display, pastedContents: {}, timestamp: Date.now() - ageMs, project, sessionId });
+  writeFileSync(join(dir, 'history.jsonl'), rows.map(line).join('\n') + '\n');
+  return join(dir, 'projects', 'p', 'current.jsonl');
 }
+const ROWS = [
+  ['older session ask', 'old', 3 * HOUR],
+  ['ask one', 'prev', 2.5 * HOUR],
+  ['ask two ' + 'w'.repeat(500), 'prev', 2.2 * HOUR],
+  ['/effort high', 'prev', 2.1 * HOUR],
+  ['ask three', 'prev', 2.05 * HOUR],
+  ['other project ask', 'elsewhere', 1.5 * HOUR, '/somewhere/else'],
+  ['ask four', 'prev', 2 * HOUR],
+  ['this session ask', 'cur', 0.5 * HOUR],
+];
 const startRun = (e, source, transcript_path, extra = {}) =>
-  e.run('session-start.mjs', { session_id: 's', cwd: e.root, source, transcript_path }, { BRAINLINK_DOMAIN: 'acme', ...extra });
-const ASKS = 'The most recent other session';
+  e.run('session-start.mjs', { session_id: 'cur', cwd: e.root, source, transcript_path }, { BRAINLINK_DOMAIN: 'acme', ...extra });
+const ASKS = 'Your last session in this directory';
 const asksOf = (text) => text.slice(text.indexOf(ASKS));
 
-test('SessionStart: on startup, the last 3 human asks of the newest other transcript that has any', () => {
+test('SessionStart: on startup, the last 3 asks of the last other session in this directory, from history.jsonl', () => {
   const e = env();
-  const current = transcripts(e, 2 * 3600_000);
-  const text = ctx(startRun(e, 'startup', current).out);
+  const text = ctx(startRun(e, 'startup', history(e, ROWS)).out);
   assert.match(text, /^Brainlink get_started \(acme\)/);
   const lines = asksOf(text).split('\n');
-  assert.equal(lines[0], `${ASKS} in this directory (branch feat/x), last active 2 hours ago, ended with these asks. For context, not a task: if the user's request continues this work, parts of it may be unfinished.`);
+  assert.equal(lines[0], `${ASKS} (last active 2 hours ago) ended with these asks. For context, not a task: if the user's request continues this work, parts of it may be unfinished.`);
   assert.deepEqual(lines.slice(1), [`- ask two ${'w'.repeat(192)}...`, '- ask three', '- ask four']);
-  assert.doesNotMatch(text, /ask one|sdk prompt|delegate prompt|meta note|tool output|reminder|effort|summary|continued|interrupted|subagent ask|older ask|this session/);
+  assert.doesNotMatch(text, /ask one|older session|other project|this session|effort/);
   assert.ok(Buffer.byteLength(asksOf(text)) < 800);
 });
 
-test('SessionStart: no asks on clear, resume or compact, in an SDK run, with no domain, or past 48 hours', () => {
+test('SessionStart: no asks on clear, resume or compact, in an SDK run, with no domain, past 48 hours, or with no history', () => {
   const e = env();
-  const current = transcripts(e, 2 * 3600_000);
+  const current = history(e, ROWS);
   for (const source of ['clear', 'resume', 'compact']) assert.doesNotMatch(startRun(e, source, current).out, new RegExp(ASKS), source);
   assert.doesNotMatch(startRun(e, 'startup', current, { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' }).out, new RegExp(ASKS));
   assert.match(ctx(startRun(e, 'startup', current, { CLAUDE_CODE_ENTRYPOINT: 'cli' }).out), new RegExp(ASKS));
-  assert.doesNotMatch(e.run('session-start.mjs', { session_id: 's', cwd: e.root, source: 'startup', transcript_path: current }).out, new RegExp(ASKS));
+  assert.doesNotMatch(e.run('session-start.mjs', { session_id: 'cur', cwd: e.root, source: 'startup', transcript_path: current }).out, new RegExp(ASKS));
   const stale = env();
-  assert.doesNotMatch(startRun(stale, 'startup', transcripts(stale, 49 * 3600_000)).out, new RegExp(ASKS));
+  assert.doesNotMatch(startRun(stale, 'startup', history(stale, [['old ask', 'prev', 49 * HOUR]])).out, new RegExp(ASKS));
+  const none = env();
+  assert.match(ctx(startRun(none, 'startup', join(none.root, 'config', 'projects', 'p', 'x.jsonl')).out), /^Brainlink get_started/);
   // The CLI down: the asks still follow the one get_started line.
   assert.match(ctx(startRun(e, 'startup', current, { STUB_MODE: 'fail' }).out), new RegExp(`^Brainlink \\(acme\\): call get_started.*\\n${ASKS}`));
 });
 
 test('SessionStart: the asks block survives a full-size get_started', () => {
   const e = env();
-  const current = transcripts(e, 2 * 3600_000);
+  const current = history(e, ROWS);
   const rule = (s) => ({ slug: s, content: `${s} says ${'z'.repeat(370 - s.length)}` });
   const started = { workingDomain: { rules: Array.from({ length: 30 }, (_, i) => rule(`dom-${i}`)), pickUpHere: 'p'.repeat(4000) }, you: { rules: [rule('usr')] } };
   writeFileSync(join(e.root, 'bin', 'brainlink'), `#!${process.execPath}\nconsole.log(${JSON.stringify(JSON.stringify(started))});\n`);
@@ -552,13 +537,15 @@ test('SessionStart: the asks block survives a full-size get_started', () => {
 const ERR = 'Exit code 1\nnpm ERR! code ENOENT\nzsh: = NOT FOUND';
 const failRun = (e, input = {}, extra = {}) =>
   e.run('post-tool-use-failure.mjs', { session_id: 's', cwd: e.root, hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', error: ERR, ...input }, { ...extra });
-const errorFixes = (e) => JSON.parse(readFileSync(join(e.data, 'errorfix-s.json'), 'utf8'));
+const fixesFile = (e) => join(e.data, 'errorfixes.json');
+const shownOf = (e) => JSON.parse(readFileSync(join(e.data, 'errorfix-s.json'), 'utf8')).shown;
+const sessionStart = (e, extra = {}) => e.run('session-start.mjs', { session_id: 's', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', ...extra });
 
-test('SessionStart caches error-fix needles from one whole-brain browse; skips fixes with no 8+ character quote', () => {
+test('SessionStart caches backtick needles in one shared file from a whole-brain browse', () => {
   const e = env();
-  e.run('session-start.mjs', { session_id: 's', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme' });
-  const { fixes, shown } = errorFixes(e);
-  assert.deepEqual(shown, []);
+  sessionStart(e);
+  const { fetchedAt, fixes } = JSON.parse(readFileSync(fixesFile(e), 'utf8'));
+  assert.ok(Date.now() - fetchedAt < 60_000);
   assert.deepEqual(fixes.map((f) => [f.slug, f.date, f.needle]), [
     ['zsh-equals', '2026-11-30', 'zsh: = not found'],
     ['npm-enoent', '2026-11-29', 'npm ERR! code ENOENT'],
@@ -567,36 +554,58 @@ test('SessionStart caches error-fix needles from one whole-brain browse; skips f
   assert.equal(fixes[0].line, '- zsh-equals (2026-11-30): zsh prints `zsh: = not found` for a bare =; quote it.');
   // Cut to 400 bytes on a character boundary: no replacement character.
   assert.ok(Buffer.byteLength(fixes[1].line) <= 400 && fixes[1].line.endsWith('é...') && !fixes[1].line.includes('�'));
-  assert.equal(statSync(join(e.data, 'errorfix-s.json')).mode & 0o777, 0o600);
-  const none = env();
-  none.run('session-start.mjs', { session_id: 's', cwd: none.root }, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'fail' });
-  assert.ok(!existsSync(join(none.data, 'errorfix-s.json')));
+  assert.equal(statSync(fixesFile(e)).mode & 0o777, 0o600);
 });
 
-test('PostToolUseFailure: local needle match, at most 2, each once per session, with no CLI', () => {
+test('SessionStart: the fix cache refreshes hourly; a failed fetch keeps it, an empty answer replaces it', () => {
   const e = env();
-  e.run('session-start.mjs', { session_id: 's', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme' });
+  const log = join(e.root, 'log');
+  sessionStart(e);
+  const fresh = readFileSync(fixesFile(e), 'utf8');
+  sessionStart(e, { STUB_LOG: log, STUB_MODE: 'nofixes' });
+  assert.equal(readFileSync(fixesFile(e), 'utf8'), fresh); // under an hour old: not fetched
+  assert.ok(!readFileSync(log, 'utf8').includes('error-fix'));
+  const stale = JSON.stringify({ ...JSON.parse(fresh), fetchedAt: Date.now() - 2 * HOUR });
+  writeFileSync(fixesFile(e), stale);
+  sessionStart(e, { STUB_MODE: 'fail' });
+  assert.equal(readFileSync(fixesFile(e), 'utf8'), stale);
+  sessionStart(e, { STUB_MODE: 'nofixes' });
+  assert.deepEqual(JSON.parse(readFileSync(fixesFile(e), 'utf8')).fixes, []);
+  const none = env();
+  sessionStart(none, { STUB_MODE: 'fail' });
+  assert.ok(!existsSync(fixesFile(none)));
+});
+
+test('PostToolUseFailure: local needle match, at most 2, each once per agent, with no CLI', () => {
+  const e = env();
+  sessionStart(e);
   rmSync(join(e.root, 'bin', 'brainlink')); // no network call at failure time
-  const r = failRun(e, { agent_id: 'a1', agent_type: 'general-purpose' });
+  const r = failRun(e);
   assert.equal(r.status, 0);
   assert.equal(JSON.parse(r.out).hookSpecificOutput.hookEventName, 'PostToolUseFailure');
   const lines = ctx(r.out).split('\n');
   assert.equal(lines[0], 'Brainlink: a fix saved for an error like this:');
   assert.deepEqual(lines.slice(1).map((l) => l.split(' ')[1]), ['zsh-equals', 'npm-enoent']);
   assert.ok(Buffer.byteLength(ctx(r.out)) <= 1024);
-  assert.deepEqual(errorFixes(e).shown, ['zsh-equals', 'npm-enoent']);
+  assert.deepEqual(shownOf(e), ['main:zsh-equals', 'main:npm-enoent']);
   assert.match(ctx(failRun(e).out), /^Brainlink: a fix saved for an error like this:\n- enoent-two \(2026-11-28\): /);
-  assert.equal(failRun(e).out, ''); // all shown
-  assert.equal(failRun(e, { session_id: 'other' }).out, ''); // no cache for that session
+  assert.equal(failRun(e).out, ''); // all shown to the main agent
+  // Subagents share the session id; each still gets the fix once.
+  for (const agent_id of ['a1', 'a2']) {
+    const sub = { agent_id, agent_type: 'general-purpose', error: 'zsh: = not found' };
+    assert.match(ctx(failRun(e, sub).out), /- zsh-equals /, agent_id);
+    assert.equal(failRun(e, sub).out, '', agent_id);
+  }
+  assert.ok(shownOf(e).includes('a1:zsh-equals') && shownOf(e).includes('a2:zsh-equals'));
+  assert.equal(statSync(join(e.data, 'errorfix-s.json')).mode & 0o777, 0o600);
 });
 
-test('PostToolUseFailure: silent for interrupts, denials, Brainlink tools, bench- agents and no match', () => {
+test('PostToolUseFailure: silent for interrupts, Brainlink tools, bench- agents, no match and no cache', () => {
   const e = env();
-  e.run('session-start.mjs', { session_id: 's', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme' });
+  assert.equal(failRun(e).out, ''); // no cache yet
+  sessionStart(e);
   for (const input of [
     { is_interrupt: true },
-    { error: `${ERR}\nPermission to use Bash has been denied` },
-    { error: `${ERR}\nblocked by hook` },
     { tool_name: 'mcp__claude_ai_brainlink__save' },
     { agent_id: 'a1', agent_type: 'bench-receiver-cli' },
     { error: 'Exit code 1\nsomething else' },
@@ -605,16 +614,16 @@ test('PostToolUseFailure: silent for interrupts, denials, Brainlink tools, bench
     assert.equal(r.status, 0);
     assert.equal(r.out, '', JSON.stringify(input));
   }
-  assert.deepEqual(errorFixes(e).shown, []);
+  assert.ok(!existsSync(join(e.data, 'errorfix-s.json')));
 });
 
 test('PostToolUseFailure: shown records only the fixes actually emitted under the cap', () => {
   const e = env();
   mkdirSync(e.data, { recursive: true });
   const big = (slug) => ({ slug, date: '2026-11-30', needle: 'code ENOENT', line: `- ${slug} (2026-11-30): ${'x'.repeat(600)}` });
-  writeFileSync(join(e.data, 'errorfix-s.json'), JSON.stringify({ fixes: [big('one'), big('two')], shown: [] }));
+  writeFileSync(fixesFile(e), JSON.stringify({ fetchedAt: Date.now(), fixes: [big('one'), big('two')] }));
   assert.match(ctx(failRun(e).out), /- one /);
-  assert.deepEqual(errorFixes(e).shown, ['one']);
+  assert.deepEqual(shownOf(e), ['main:one']);
   assert.match(ctx(failRun(e).out), /- two /);
-  assert.deepEqual(errorFixes(e).shown, ['one', 'two']);
+  assert.deepEqual(shownOf(e), ['main:one', 'main:two']);
 });
