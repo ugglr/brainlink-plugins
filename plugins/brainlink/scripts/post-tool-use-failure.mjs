@@ -1,58 +1,35 @@
-// PostToolUseFailure: when a tool call fails, recall a fix saved for an error
-// like it (memories tagged `error-fix` in the working domain) and add at most
-// two as context. One CLI search per failure, in the main session and in
-// subagents, where most errors happen; a memory is shown once per session
-// (`errorfix-<session>.json`). Benchmark arms (`bench-` agents) stay blind.
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+// PostToolUseFailure: when a tool call fails, show a fix saved for that error.
+// SessionStart cached the fixes tagged `error-fix`, each with a needle (a
+// quoted part of the error it fixes); this hook only reads that file and looks
+// for each needle in the error text, so no error text leaves the machine and
+// no network call happens here. In the main session and in subagents, where
+// most errors happen; benchmark arms (`bench-` agents) stay blind. At most two
+// fixes per failure, each shown once per session.
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { readInput, brainlink, domainState, emit, parseItems, hitLine, failOpen, CAP_BYTES } from './lib.mjs';
+import { readInput, emit, capBytes, failOpen, CAP_BYTES } from './lib.mjs';
 
-const CLOSE = 0.3; // semanticDistance at or under this is usually a direct answer
+// A denial is a decision, not a mistake with a fix.
+const DENIAL = /permission|denied|not allowed|blocked|rejected/i;
 
 failOpen(() => {
   const input = readInput();
   const dataDir = process.env.CLAUDE_PLUGIN_DATA;
   const sid = input.session_id;
+  const error = String(input.error ?? '');
   if (!dataDir || !/^[\w-]+$/.test(sid ?? '') || String(input.agent_type ?? '').startsWith('bench-')) return;
-  const domain = domainState(input.cwd).domain;
-  const q = errorQuery(input.error);
-  if (!domain || !q) return;
+  if (input.is_interrupt || !error || DENIAL.test(error) || String(input.tool_name ?? '').includes('brainlink')) return;
   const file = join(dataDir, `errorfix-${sid}.json`);
-  let shown = [];
-  try {
-    shown = JSON.parse(readFileSync(file, 'utf8')).shown ?? [];
-  } catch {
-    /* nothing shown yet this session */
-  }
-  const raw = brainlink(['search', '--domain', domain, '--tags', 'error-fix', '--q', q, '--limit', '5'], 2500);
-  const hits = parseItems(raw ?? '')
-    .filter((h) => typeof h.semanticDistance === 'number' && h.semanticDistance <= CLOSE && h.slug && !shown.includes(h.slug) && hitLine(h))
+  const cache = JSON.parse(readFileSync(file, 'utf8')); // no file: no fixes this session
+  const shown = Array.isArray(cache.shown) ? cache.shown : [];
+  const lower = error.toLowerCase();
+  const picked = (Array.isArray(cache.fixes) ? cache.fixes : [])
+    .filter((f) => f?.needle && f.line && !shown.includes(f.slug) && lower.includes(String(f.needle).toLowerCase()))
     .slice(0, 2);
-  if (!hits.length) return;
-  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-  writeFileSync(file, JSON.stringify({ shown: [...shown, ...hits.map((h) => h.slug)] }), { mode: 0o600 });
-  // Two whole lines must fit the cap: a long memory is cut, never left out.
-  const line = (h) => {
-    const chars = [...hitLine(h)];
-    return chars.length > 400 ? `${chars.slice(0, 400).join('')}...` : chars.join('');
-  };
-  emit('PostToolUseFailure', `Brainlink: a fix saved for an error like this:\n${hits.map(line).join('\n')}`, CAP_BYTES);
+  if (!picked.length) return;
+  const text = capBytes(`Brainlink: a fix saved for an error like this:\n${picked.map((f) => f.line).join('\n')}`, CAP_BYTES);
+  const emitted = picked.filter((f) => text.split('\n').includes(f.line));
+  if (!emitted.length) return;
+  writeFileSync(file, JSON.stringify({ ...cache, shown: [...shown, ...emitted.map((f) => f.slug)] }), { mode: 0o600 });
+  emit('PostToolUseFailure', text, CAP_BYTES);
 });
-
-// The error as a query: no `Exit code N` line, paths, hex ids or numbers, and
-// nothing the lexical query syntax reads as an operator (quotes, a leading
-// `-` excludes, OR); the first 300 characters.
-function errorQuery(error) {
-  return String(error ?? '')
-    .replace(/^Exit code \d+\s*/, '')
-    .replace(/\.\.\. \[\d+ characters truncated\] \.\.\./g, ' ')
-    .replace(/(?:~|\.{1,2})?(?:\/[^\s/:'"]+)+\/?/g, ' ')
-    .replace(/\b(?:0x)?[0-9a-f]{7,}\b/gi, ' ')
-    .replace(/\d+/g, ' ')
-    .replace(/"/g, ' ')
-    .replace(/(^|\s)-+/g, '$1')
-    .replace(/\bOR\b/g, 'or')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 300);
-}

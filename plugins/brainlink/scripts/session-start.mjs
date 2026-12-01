@@ -1,13 +1,11 @@
 // SessionStart: get_started for the project's domain as additional context, and
 // cache the binding rules for SubagentStart and memories tagged `when:<ToolName>`
-// for PreToolUse. A fresh session also gets the last asks typed in the previous
-// session's local transcript.
-import { mkdirSync, writeFileSync, chmodSync, readdirSync, statSync, rmSync, openSync, fstatSync, readSync, closeSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
-import { readInput, brainlink, emit, fitView, capBytes, domainState, parseItems, hitLine, failOpen, SESSION_CAP_BYTES } from './lib.mjs';
-
-const TAIL_BYTES = 512 * 1024; // the most of the previous transcript read for its last asks
-const MIN = 60_000;
+// for PreToolUse, and fixes tagged `error-fix` for PostToolUseFailure. A fresh
+// session also gets the last asks typed in another recent local transcript.
+import { mkdirSync, writeFileSync, chmodSync, readdirSync, statSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { readInput, brainlink, emit, fitView, capBytes, cutBytes, domainState, parseItems, hitLine, failOpen, SESSION_CAP_BYTES } from './lib.mjs';
+import { lastAsks } from './last-asks.mjs';
 const deadline = Date.now() + 15000; // one budget for the whole script, under the 20 s hook timeout
 // Each call gets min(its own limit, what is left); null once the budget is gone.
 const call = (args, ownMs) => {
@@ -53,6 +51,7 @@ function cacheSession(sessionId, domain, started) {
   rmSync(rulesFile, { force: true });
   const rules = rulesOnly(started, domain);
   if (rules) writeFileSync(rulesFile, rules, { mode: 0o600 });
+  cacheErrorFixes(join(dataDir, `errorfix-${sessionId}.json`));
   // list_tags is by frequency and has no prefix filter; 500 is its largest limit.
   const tagItems = parseItems(call(['list_tags', '--domain', domain, '--limit', '500'], 3000) ?? '');
   const whens = [...new Set(tagItems.map((t) => t.tag).filter((t) => /^when:[A-Za-z0-9_.*-]+$/.test(t)))].slice(0, 20);
@@ -93,73 +92,19 @@ function rulesOnly(raw, domain) {
   }
 }
 
-// The asks typed last in the previous session in this directory: the newest
-// other top-level transcript beside this one, modified in the last 7 days,
-// read locally from its tail. Only on a fresh start (`startup` or `clear`): a
-// resumed or compacted session still has its own asks. Nothing is sent or written.
-function lastAsks(input) {
-  if (input.source !== 'startup' && input.source !== 'clear') return '';
-  const current = String(input.transcript_path ?? '');
-  if (!current.endsWith('.jsonl')) return '';
-  const dir = dirname(current);
-  const prev = readdirSync(dir, { withFileTypes: true })
-    .filter((d) => d.isFile() && d.name.endsWith('.jsonl') && d.name !== basename(current))
-    .map((d) => ({ path: join(dir, d.name), age: Date.now() - statSync(join(dir, d.name)).mtimeMs }))
-    .sort((a, b) => a.age - b.age)[0];
-  if (!prev || prev.age > 7 * 864e5) return '';
-  const asks = typedPrompts(readTail(prev.path)).slice(-3);
-  if (!asks.length) return '';
-  // A transcript written minutes ago is likely a parallel session, not a finished one.
-  const header = prev.age < 5 * MIN
-    ? `Your previous session in this directory was active ${ago(prev.age)} and may still be running in parallel. Its last asks, so you do not duplicate its work:`
-    : `Your previous session in this directory (last active ${ago(prev.age)}) ended with these asks. If the user's request continues that work, check what is done first; otherwise ignore them:`;
-  return [
-    header,
-    ...asks.map((a) => `- ${a}`),
-  ].join('\n');
-}
-
-// The last TAIL_BYTES of a file as lines; a first line cut by the read is dropped.
-function readTail(path) {
-  const fd = openSync(path, 'r');
-  try {
-    const size = fstatSync(fd).size;
-    const start = Math.max(0, size - TAIL_BYTES);
-    const buf = Buffer.alloc(size - start);
-    readSync(fd, buf, 0, buf.length, start);
-    const lines = buf.toString('utf8').split('\n');
-    return start ? lines.slice(1) : lines;
-  } finally {
-    closeSync(fd);
+// Fixes tagged `error-fix` from the whole brain (no domain: a shell quirk is
+// not one project's), each with its needle: the first backtick- or
+// double-quoted string of 8+ characters in its text, which PostToolUseFailure
+// looks for in the error, locally. A fix with no needle cannot match and is skipped.
+function cacheErrorFixes(file) {
+  rmSync(file, { force: true });
+  const fixes = [];
+  for (const h of parseItems(call(['search', '--tags', 'error-fix', '--limit', '50'], 3000) ?? '')) {
+    const text = String(h.preview ?? h.content ?? '').replace(/\s+/g, ' ').trim();
+    const m = text.match(/`([^`]{8,})`|"([^"]{8,})"/);
+    if (!h.slug || !m) continue;
+    const date = String(h.createdAt ?? '').slice(0, 10);
+    fixes.push({ slug: h.slug, date, line: cutBytes(`- ${h.slug} (${date}): ${text}`, 400), needle: m[1] ?? m[2] });
   }
-}
-
-// What the person typed: user entries that are not meta, a compact summary, a
-// sidechain or a tool result, whose origin (when recorded) is human, and whose
-// text is not a wrapper Claude Code writes (<command-name>, <local-command-stdout>,
-// <bash-input>, <task-notification>, <system-reminder>) or an interrupt note.
-function typedPrompts(lines) {
-  const out = [];
-  for (const line of lines) {
-    let e;
-    try {
-      e = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (e?.type !== 'user' || e.isMeta || e.isCompactSummary || e.isSidechain || e.toolUseResult !== undefined) continue;
-    if (e.origin && e.origin.kind !== 'human') continue;
-    const c = e.message?.content;
-    const parts = typeof c === 'string' ? [c] : Array.isArray(c) && !c.some((p) => p?.type === 'tool_result') ? c.filter((p) => p?.type === 'text').map((p) => p.text) : [];
-    const text = parts.join(' ').replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, ' ').replace(/\s+/g, ' ').trim();
-    if (!text || text.startsWith('<') || text.startsWith('[Request interrupted')) continue;
-    const chars = [...text];
-    out.push(chars.length > 300 ? `${chars.slice(0, 300).join('')}...` : text);
-  }
-  return out;
-}
-
-function ago(ms) {
-  const [n, unit] = ms < 90 * MIN ? [Math.max(1, Math.round(ms / MIN)), 'minute'] : ms < 48 * 60 * MIN ? [Math.round(ms / (60 * MIN)), 'hour'] : [Math.round(ms / (24 * 60 * MIN)), 'day'];
-  return `${n} ${unit}${n === 1 ? '' : 's'} ago`;
+  if (fixes.length) writeFileSync(file, JSON.stringify({ fixes, shown: [] }), { mode: 0o600 });
 }

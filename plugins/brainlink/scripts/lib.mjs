@@ -141,6 +141,15 @@ export function fitView(view, domain, header, max, ruleLine = (r) => JSON.string
   return [...cut.lines, cutNote(domain, cut.rulesLeftOut, cut.sectionsLeftOut)].join('\n');
 }
 
+// `text` within `max` UTF-8 bytes, cut on a character boundary and marked '...'.
+export function cutBytes(text, max) {
+  const buf = Buffer.from(text);
+  if (buf.length <= max) return text;
+  let end = max - 3;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end--; // never inside a character
+  return `${buf.subarray(0, end).toString()}...`;
+}
+
 export function emit(eventName, text, max) {
   const additionalContext = text && capBytes(text, max);
   if (!additionalContext) return;
