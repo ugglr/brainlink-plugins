@@ -84,28 +84,64 @@ export function capBytes(text, max) {
 }
 
 // get_started as whole lines in priority order: the binding rule sets one rule
-// per line, then the open threads and projects, then everything else in the
-// order get_started sent it. Over `max`, a rule is kept whole or left out, and
-// every other section too, so no cut lands inside either. A cut ends with
-// cutNote, which counts rather than names, so the room it takes stays small.
+// per line, then the resume point (pickUpHere), open threads and projects, then
+// everything else in the order get_started sent it. Over `max`, a rule is kept
+// whole or left out, and every other section too, so no cut lands inside either.
+// A cut ends with cutNote, which names the sections left out.
 const RULE_SETS = [
   ['workingDomain.rules', 'binding here; they win over you.rules on conflict'],
   ['you.rules', 'binding in every domain'],
 ];
-const NEXT = ['workingDomain.openThreads', 'workingDomain.projects', 'workingDomain.staleProjects', 'workingDomain.pointers', 'fromSubagents', 'guidance'];
+const NEXT = [
+  'workingDomain.pickUpHere',
+  'workingDomain.openThreads',
+  'workingDomain.projects',
+  'workingDomain.staleProjects',
+  'workingDomain.pointers',
+  'workingDomain.checkpoints',
+  'skills',
+  'fromSubagents',
+  'workingDomain.lastWrite',
+  'guidance',
+  'workingDomain.alsoLeftOff',
+];
 
-const cutNote = (domain, rules, sections) => {
+// Names beyond NAMES_MAX bytes are replaced by a count, so the note stays small
+// enough for any hook to carry.
+const NAMES_MAX = 400;
+const cutNote = (domain, rules, names) => {
   const call = `get_started({ domain: '${domain}' }) (no Brainlink tools: run \`brainlink get_started --domain ${domain}\`)`;
-  if (rules) return `[Brainlink: ${rules} binding rule${rules === 1 ? ' was' : 's were'} left out to fit the hook limit${sections ? `, and ${sections} other section${sections === 1 ? '' : 's'}` : ''}. Call ${call} now to read them, and follow them before acting.]`;
-  return `[Brainlink: ${sections} section${sections === 1 ? ' was' : 's were'} left out to fit the hook limit. ${call} returns them.]`;
+  const list = names.join(', ');
+  const named = Buffer.byteLength(list) <= NAMES_MAX;
+  const n = names.length;
+  const count = `${n} ${rules ? 'other ' : ''}section${n === 1 ? ' was' : 's were'} left out`;
+  if (rules) return `[Brainlink: ${rules} binding rule${rules === 1 ? ' was' : 's were'} left out to fit the hook limit. Call ${call} now to read them, and follow them before acting.${n ? (named ? ` Also left out: ${list}.` : ` ${count[0].toUpperCase()}${count.slice(1)}.`) : ''}]`;
+  return named ? `[Brainlink: left out to fit the hook limit: ${list}. ${call} returns them.]` : `[Brainlink: ${count} to fit the hook limit. ${call} returns them.]`;
 };
+
+// Bookkeeping of the reply itself, not context: never shown, never named as
+// left out. The header names the domain and the rule headings the precedence.
+const META = new Set([
+  'you.rulesTotal',
+  'you.rulesPrecedence',
+  'workingDomain.slug',
+  'workingDomain.name',
+  'workingDomain.rulesTotal',
+  'workingDomain.rulesPrecedence',
+  'workingDomain.topGoalsTotal',
+  'workingDomain.hint',
+  'enteredAt',
+  'since',
+  'includeHint',
+]);
 
 export function fitView(view, domain, header, max, ruleLine = (r) => JSON.stringify(r)) {
   const sections = new Map();
+  const add = (name, value) => META.has(name) || sections.set(name, value);
   for (const [k, v] of Object.entries(view)) {
     if ((k === 'you' || k === 'workingDomain') && v && typeof v === 'object') {
-      for (const [s, sv] of Object.entries(v)) sections.set(`${k}.${s}`, sv);
-    } else sections.set(k, v);
+      for (const [s, sv] of Object.entries(v)) add(`${k}.${s}`, sv);
+    } else add(k, v);
   }
   const rules = RULE_SETS.map(([name, why]) => {
     const items = sections.get(name);
@@ -130,15 +166,20 @@ export function fitView(view, domain, header, max, ruleLine = (r) => JSON.string
       if (!take(title)) rulesLeftOut += items.length;
       else for (const r of items) if (!take(ruleLine(r))) rulesLeftOut++;
     }
-    const sectionsLeftOut = rest.filter((n) => !take(`${n}: ${JSON.stringify(sections.get(n))}`)).length;
-    return { lines, rulesLeftOut, sectionsLeftOut };
+    const namesLeftOut = rest.filter((n) => !take(`${n}: ${JSON.stringify(sections.get(n))}`));
+    return { lines, rulesLeftOut, namesLeftOut };
   };
   const whole = fit(max);
-  if (whole.rulesLeftOut === 0 && whole.sectionsLeftOut === 0) return whole.lines.join('\n');
-  // Room for the largest note: every count at its upper bound.
-  const ruleCount = rules.reduce((n, [, items]) => n + items.length, 0);
-  const cut = fit(max - Buffer.byteLength(cutNote(domain, ruleCount, rest.length)) - 1);
-  return [...cut.lines, cutNote(domain, cut.rulesLeftOut, cut.sectionsLeftOut)].join('\n');
+  if (whole.rulesLeftOut === 0 && whole.namesLeftOut.length === 0) return whole.lines.join('\n');
+  // The note's size depends on what it names, which depends on the room left
+  // for it: refit with the room the last note needed until the note fits. It settles
+  // because `room` strictly increases and is bounded by the largest note.
+  const size = (r) => Buffer.byteLength(cutNote(domain, r.rulesLeftOut, r.namesLeftOut)) + 1;
+  for (let room = size(whole); ; ) {
+    const cut = fit(max - room);
+    if (size(cut) <= room) return [...cut.lines, cutNote(domain, cut.rulesLeftOut, cut.namesLeftOut)].join('\n');
+    room = size(cut);
+  }
 }
 
 // `text` within `max` UTF-8 bytes, cut on a character boundary and marked '...'.
@@ -230,10 +271,19 @@ const AT_CMD = '(?:^|[;&|(\\n])\\s*(?:\\w+=\\S*\\s+)*';
 const WORK_CMD = new RegExp(
   `${AT_CMD}(git\\s+(?:-[Cc]\\s+\\S+\\s+)*(commit|push|merge)|gh\\s+(pr\\s+(create|merge)|issue\\s+(create|close)))\\b`,
 );
-const MERGE_CMD = new RegExp(`${AT_CMD}gh\\s+pr\\s+merge\\b`);
 
 export const isWork = (cmd) => WORK_CMD.test(cmd);
-export const isMerge = (cmd) => MERGE_CMD.test(cmd);
+
+// A write to Brainlink itself: an MCP tool (any prefix containing `brainlink`)
+// whose last name segment is a write, or the CLI with a write tool name in
+// command position. Known limit, as with WORK_CMD: an echo "...; brainlink save x"
+// counts. Shipped work (isWork) is never a write: a commit message or heredoc
+// line starting `brainlink save` must not silence its nudge.
+const BL_WRITE = '(?:save|update_\\w+|create_\\w+|open_thread|close_thread|add_links|remove_links|brainlink_write)';
+const BL_WRITE_CMD = new RegExp(`${AT_CMD}brainlink\\s+${BL_WRITE}\\b`);
+const BL_WRITE_TOOL = new RegExp(`^${BL_WRITE}$`);
+export const isBrainlinkWrite = (tool, cmd) =>
+  !isWork(cmd) && ((tool.includes('brainlink') && BL_WRITE_TOOL.test(tool.split(/__|\._/).pop())) || BL_WRITE_CMD.test(cmd));
 
 // An MCP call that changes something elsewhere: the FIRST verb in the tool's
 // own name (after the server prefix, split on _ - .) decides, so get_post and
