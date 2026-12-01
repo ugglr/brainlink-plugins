@@ -31,7 +31,7 @@ export function lastAsks(input) {
     }
     if (e?.project !== input.cwd || !e.sessionId || e.sessionId === input.session_id) continue;
     // Not a slash command, a `!` shell command or a bare paste placeholder.
-    if (typeof e.display !== 'string' || !e.display.trim() || /^[/!]/.test(e.display) || /^\[Pasted text #\d+( \+\d+ lines)?\]$/.test(e.display.trim())) continue;
+    if (typeof e.display !== 'string' || !e.display.trim() || /^[/!]/.test(e.display) || /^(\[(Pasted text #\d+( \+\d+ lines)?|Image #\d+)\]\s*)+$/.test(e.display.trim())) continue;
     if (!(Date.now() - e.timestamp <= MAX_AGE_MS)) continue;
     prompts.push(e);
   }

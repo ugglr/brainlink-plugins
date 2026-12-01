@@ -522,13 +522,16 @@ test('SessionStart: no asks on clear, resume or compact, in an SDK run, with no 
   assert.match(ctx(startRun(e, 'startup', current, { STUB_MODE: 'fail' }).out), new RegExp(`^Brainlink \\(acme\\): call get_started.*\\n${ASKS}`));
 });
 
-test('SessionStart: `!` shell commands and bare paste placeholders are not asks; `#` is', () => {
+test('SessionStart: `!` shell commands and placeholder-only lines (pastes, images) are not asks; `#` is', () => {
   const e = env();
   const rows = [
     ['!git status', 'prev', 2.3 * HOUR],
     ['#637 review this', 'prev', 2.2 * HOUR],
     ['[Pasted text #1 +20 lines]', 'prev', 2.1 * HOUR],
     ['! ls -la', 'prev', 2 * HOUR],
+    ['[Image #1]', 'prev', 1.9 * HOUR],
+    ['[Pasted text #2 +5 lines]\n\n[Pasted text #3 +9 lines]', 'prev', 1.8 * HOUR],
+    ['[Image #4] [Image #5]', 'prev', 1.7 * HOUR],
   ];
   assert.deepEqual(asksOf(ctx(startRun(e, 'startup', history(e, rows)).out)).split('\n').slice(1), ['- #637 review this']);
 });

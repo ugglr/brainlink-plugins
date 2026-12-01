@@ -3,7 +3,7 @@
 // for PreToolUse, and fixes tagged `error-fix` for PostToolUseFailure. A fresh
 // session also gets the last asks typed in another recent session here, from
 // Claude Code's local prompt history.
-import { mkdirSync, writeFileSync, chmodSync, readdirSync, statSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, chmodSync, readdirSync, statSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { readInput, brainlink, emit, fitView, capBytes, cutBytes, domainState, parseItems, hitLine, failOpen, SESSION_CAP_BYTES } from './lib.mjs';
 import { lastAsks } from './last-asks.mjs';
@@ -100,7 +100,9 @@ function rulesOnly(raw, domain) {
 // needle cannot match and is skipped. One file per session, since the account
 // is pinned per directory.
 function cacheErrorFixes(file) {
-  rmSync(file, { force: true });
+  // Compact and resume keep the session, its directory and account: keep its
+  // fixes and what was shown; a startup whose fetch failed retries here.
+  if (existsSync(file)) return;
   const fixes = [];
   for (const h of parseItems(call(['search', '--tags', 'error-fix', '--limit', '50'], 6000) ?? '')) {
     const text = String(h.preview ?? h.content ?? '').replace(/\s+/g, ' ').trim();

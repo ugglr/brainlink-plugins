@@ -19,8 +19,7 @@ failOpen(() => {
   if (input.is_interrupt || !error || String(input.tool_name ?? '').includes('brainlink')) return;
   const file = join(dataDir, `errorfix-${sid}.json`);
   const cache = JSON.parse(readFileSync(file, 'utf8')); // no file: no fixes this session
-  const fixes = Array.isArray(cache.fixes) ? cache.fixes : [];
-  const shown = Array.isArray(cache.shown) ? cache.shown : [];
+  const { fixes, shown } = cache;
   const key = (f) => `${input.agent_id ?? 'main'}:${f.slug}`;
   const lower = error.replace(/\s+/g, ' ').toLowerCase(); // collapsed as the fix text is
   const picked = fixes
