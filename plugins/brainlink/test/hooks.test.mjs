@@ -639,3 +639,103 @@ test('PostToolUseFailure: shown records only the fixes actually emitted under th
   assert.match(ctx(failRun(e).out), /- two /);
   assert.deepEqual(shownOf(e), ['main:one', 'main:two']);
 });
+
+// A finished subagent under <root>/proj/<sid>/subagents, idle `idleMin` minutes.
+const IMPLEMENTER = { agentType: 'general-purpose', finished: true };
+function coldAgent(e, { id = 'a1b2c3', idleMin = 10, usage, model = 'claude-opus-5-5', meta = IMPLEMENTER, raw } = {}) {
+  const dir = join(e.root, 'proj', 's1', 'subagents');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `agent-${id}.jsonl`);
+  const u = usage ?? { input_tokens: 2, cache_read_input_tokens: 150000, cache_creation_input_tokens: 2000, cache_creation: { ephemeral_5m_input_tokens: 2000, ephemeral_1h_input_tokens: 0 } };
+  writeFileSync(file, raw ?? [
+    JSON.stringify({ type: 'user', message: { content: 'go' } }),
+    JSON.stringify({ type: 'assistant', message: { model, usage: { input_tokens: 1, cache_read_input_tokens: 5, cache_creation_input_tokens: 5 } } }),
+    JSON.stringify({ type: 'assistant', message: { model, usage: u } }),
+    JSON.stringify({ type: 'user', message: { content: 'tool result' } }),
+  ].join('\n') + '\n');
+  writeFileSync(join(dir, `agent-${id}.meta.json`), JSON.stringify(meta));
+  const t = (Date.now() - idleMin * 60000) / 1000;
+  utimesSync(file, t, t);
+}
+const wake = (e, to, extra = {}) =>
+  e.run('cold-wake.mjs', { session_id: 's1', transcript_path: join(e.root, 'proj', 's1.jsonl'), tool_name: 'SendMessage', tool_input: { to, message: 'fix it' }, ...extra });
+
+test('cold-wake: a finished, cold, large subagent gets a receipt with idle, tokens and price, and advice for next time', () => {
+  const e = env({ stub: false });
+  coldAgent(e);
+  const r = wake(e, 'a1b2c3');
+  assert.equal(r.status, 0);
+  assert.equal(JSON.parse(r.out).hookSpecificOutput.hookEventName, 'PreToolUse');
+  const text = ctx(r.out);
+  assert.equal(
+    text,
+    'Brainlink: this message woke a1b2c3 after 10 min idle (cache lasts 5 min), rewriting about 152k tokens (the rewrite alone about $0.76 at API prices). For the next round on a cold agent this size, a fresh agent briefed with the findings and file paths measured cheaper per fix round (quality unproven).',
+  );
+  assert.ok(Buffer.byteLength(text) <= 400, `${Buffer.byteLength(text)} bytes`);
+});
+
+test('cold-wake: a worktree implementer is told its worktree while it exists', () => {
+  const e = env({ stub: false });
+  coldAgent(e, { meta: { ...IMPLEMENTER, worktreePath: '/repo/.claude/worktrees/gone' } });
+  assert.match(ctx(wake(e, 'a1b2c3').out), /\(quality unproven\)\.$/);
+  const wt = join(e.root, 'wt');
+  mkdirSync(wt);
+  coldAgent(e, { meta: { ...IMPLEMENTER, worktreePath: wt } });
+  assert.ok(ctx(wake(e, 'a1b2c3').out).endsWith(`(quality unproven); its worktree is ${wt}.`));
+});
+
+test('cold-wake: a 1-hour cache waits 60 minutes and prices the rewrite at 2x; the model comes from the transcript', () => {
+  const e = env({ stub: false });
+  const usage = { input_tokens: 0, cache_read_input_tokens: 200000, cache_creation_input_tokens: 0, cache_creation: { ephemeral_1h_input_tokens: 0 } };
+  const raw = [
+    JSON.stringify({ type: 'assistant', message: { model: 'claude-sonnet-5', usage: { input_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 9, cache_creation: { ephemeral_1h_input_tokens: 9 } } } }),
+    JSON.stringify({ type: 'assistant', message: { model: 'claude-sonnet-5', usage } }),
+  ].join('\n');
+  coldAgent(e, { idleMin: 30, raw });
+  assert.equal(wake(e, 'a1b2c3').out, ''); // 30 min is inside a 1 hour cache
+  coldAgent(e, { idleMin: 61, raw });
+  assert.match(ctx(wake(e, 'a1b2c3').out), /after 61 min idle \(cache lasts 60 min\), rewriting about 200k tokens \(the rewrite alone about \$0\.80 at API prices\)/);
+});
+
+test('cold-wake: a gate reviewer gets re-review advice with no measured claim; an unknown model gets no price', () => {
+  const e = env({ stub: false });
+  coldAgent(e, { model: 'mystery-1', meta: { agentType: 'dad:dad', finished: true, model: 'claude-opus-5-5' } });
+  const text = ctx(wake(e, 'a1b2c3').out);
+  assert.match(text, / For a fresh re-review, give it the prior verdict verbatim and the commit it reviewed; fresh re-reviews are unmeasured\.$/);
+  assert.doesNotMatch(text, /measured cheaper|\$/); // meta's model is not used
+  coldAgent(e, { meta: { agentType: 'pr-review-lens', finished: true, worktreePath: '/w' } });
+  assert.doesNotMatch(ctx(wake(e, 'a1b2c3').out), /measured cheaper|worktree/);
+});
+
+test('cold-wake: an API-error ending (<synthetic> or zero usage) is skipped for the last real entry', () => {
+  const e = env({ stub: false });
+  const real = { input_tokens: 2, cache_read_input_tokens: 150000, cache_creation_input_tokens: 0 };
+  coldAgent(e, { raw: [
+    JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5', usage: real } }),
+    JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5', usage: { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } }),
+    JSON.stringify({ type: 'assistant', message: { model: '<synthetic>', usage: { input_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } }),
+  ].join('\n') });
+  assert.match(ctx(wake(e, 'a1b2c3').out), /rewriting about 150k tokens \(the rewrite alone about \$0\.75 at API prices\)/);
+  coldAgent(e, { raw: JSON.stringify({ type: 'assistant', message: { model: '<synthetic>', usage: real } }) });
+  assert.equal(wake(e, 'a1b2c3').out, '');
+});
+
+test('cold-wake: silent when running, warm, small, unresolvable, malformed or a bench- caller', () => {
+  const e = env({ stub: false });
+  coldAgent(e, { meta: { agentType: 'general-purpose' } });
+  assert.equal(wake(e, 'a1b2c3').out, ''); // not finished: mid-tool, its mtime is stale
+  coldAgent(e, { meta: { agentType: 'general-purpose', finished: false } });
+  assert.equal(wake(e, 'a1b2c3').out, '');
+  coldAgent(e, { idleMin: 4 });
+  assert.equal(wake(e, 'a1b2c3').out, ''); // warm
+  coldAgent(e, { usage: { input_tokens: 2, cache_read_input_tokens: 90000, cache_creation_input_tokens: 0 } });
+  assert.equal(wake(e, 'a1b2c3').out, ''); // small
+  coldAgent(e);
+  for (const to of ['main', 'builder', 'a999999', '../a1b2c3', undefined]) assert.equal(wake(e, to).out, '', String(to));
+  assert.equal(wake(e, 'a1b2c3', { agent_type: 'bench-receiver-cli' }).out, '');
+  coldAgent(e, { raw: '{not json\n{"type":"assistant","message":{}}\n' });
+  const r = wake(e, 'a1b2c3');
+  assert.equal(r.status, 0);
+  assert.equal(r.out, '');
+  assert.equal(e.run('cold-wake.mjs', 'garbage').out, '');
+});
