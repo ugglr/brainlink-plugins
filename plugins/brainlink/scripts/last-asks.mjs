@@ -4,7 +4,10 @@
 import { readdirSync, statSync, openSync, fstatSync, readSync, closeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
-const TAIL_BYTES = 512 * 1024; // the most of a transcript read
+// Typed asks are sparse in a long agentic session (24 in a 9.7 MB transcript,
+// the last one 590 KB from the end), so read a deep tail and parse only lines
+// that can be a typed ask.
+const TAIL_BYTES = 16 * 1024 * 1024; // the most of a transcript read
 const MAX_AGE_MS = 48 * 3600_000;
 const CANDIDATES = 3; // newest other transcripts tried, in order
 const ASK_CHARS = 200;
@@ -58,14 +61,15 @@ function readTail(path) {
 function readAsks(lines) {
   const asks = [];
   let branch = '';
+  for (let i = lines.length - 1; i >= 0 && !branch; i--) branch = /"gitBranch":"([^"]+)"/.exec(lines[i])?.[1] ?? '';
   for (const line of lines) {
+    if (!line.includes('"human"')) continue;
     let e;
     try {
       e = JSON.parse(line);
     } catch {
       continue;
     }
-    if (typeof e?.gitBranch === 'string' && e.gitBranch) branch = e.gitBranch;
     if (e?.type !== 'user' || e.origin?.kind !== 'human') continue;
     const c = e.message?.content;
     const parts = typeof c === 'string' ? [c] : Array.isArray(c) ? c.filter((p) => p?.type === 'text').map((p) => p.text) : [];
