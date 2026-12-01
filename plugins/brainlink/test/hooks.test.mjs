@@ -510,7 +510,7 @@ test('SessionStart: a fresh session gets the last 3 typed asks of the previous t
     const text = ctx(startRun(e, source, current).out);
     assert.match(text, /^Brainlink get_started \(acme\)/);
     const lines = asksOf(text).split('\n');
-    assert.match(lines[0], /^Your previous session in this directory \(last active 2 hours ago\) ended with these asks\. Check what is done before you continue:$/);
+    assert.match(lines[0], /^Your previous session in this directory \(last active 2 hours ago\) ended with these asks\. If the user's request continues that work, check what is done first; otherwise ignore them:$/);
     assert.deepEqual(lines.slice(1), [`- ask two ${'w'.repeat(292)}...`, '- ask three', '- ask four']);
   }
   assert.doesNotMatch(ctx(startRun(e, 'startup', current).out), /ask one|meta note|tool output|reminder|effort|summary|continued|subagent ask|older ask|this session/);
@@ -524,7 +524,7 @@ test('SessionStart: no asks on resume or compact, with no domain, or with no rec
   const stale = env();
   assert.doesNotMatch(startRun(stale, 'startup', transcripts(stale, 8 * 864e5)).out, /previous session/);
   const live = env();
-  assert.match(ctx(startRun(live, 'startup', transcripts(live, 60_000)).out), /continue: It was active minutes ago, so it may still be running in parallel\.\n- ask two/);
+  assert.match(ctx(startRun(live, 'startup', transcripts(live, 60_000)).out), /was active 1 minute ago and may still be running in parallel\. Its last asks, so you do not duplicate its work:\n(- .*\n)*- ask two/);
   // The CLI down: the asks still follow the one get_started line.
   assert.match(ctx(startRun(e, 'startup', current, { STUB_MODE: 'fail' }).out), /^Brainlink \(acme\): call get_started.*\nYour previous session/);
 });

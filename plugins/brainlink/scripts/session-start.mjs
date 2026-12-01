@@ -109,9 +109,12 @@ function lastAsks(input) {
   if (!prev || prev.age > 7 * 864e5) return '';
   const asks = typedPrompts(readTail(prev.path)).slice(-3);
   if (!asks.length) return '';
-  const running = prev.age < 5 * MIN ? ' It was active minutes ago, so it may still be running in parallel.' : '';
+  // A transcript written minutes ago is likely a parallel session, not a finished one.
+  const header = prev.age < 5 * MIN
+    ? `Your previous session in this directory was active ${ago(prev.age)} and may still be running in parallel. Its last asks, so you do not duplicate its work:`
+    : `Your previous session in this directory (last active ${ago(prev.age)}) ended with these asks. If the user's request continues that work, check what is done first; otherwise ignore them:`;
   return [
-    `Your previous session in this directory (last active ${ago(prev.age)}) ended with these asks. Check what is done before you continue:${running}`,
+    header,
     ...asks.map((a) => `- ${a}`),
   ].join('\n');
 }
