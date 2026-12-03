@@ -6,7 +6,7 @@ import { readFileSync, symlinkSync, mkdtempSync, writeFileSync, chmodSync, mkdir
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { matchTool, fitView } from '../scripts/lib.mjs';
+import { matchTool, fitView, staleWarning } from '../scripts/lib.mjs';
 
 const scripts = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
 
@@ -15,7 +15,8 @@ const STUB = (nodePath) => `#!${nodePath}
 const a = process.argv.slice(2);
 const mode = process.env.STUB_MODE;
 if (process.env.STUB_LOG) require('fs').appendFileSync(process.env.STUB_LOG, JSON.stringify(a) + '\\n');
-if (mode === 'fail') process.exit(1);
+if (mode === 'stale' || mode === 'stalefail') console.error('debug noise\\nWarning: a line from the server\\nWarning: this brainlink build is older than its source, so recent fixes are missing. Rebuild: yarn --cwd "/x/cli" build; token=SECRET \\u0007run this');
+if (mode === 'fail' || mode === 'stalefail') process.exit(1);
 if (mode === 'hang') { require('child_process').spawnSync('sleep', ['30']); }
 const arg = (n) => { const i = a.indexOf(n); return i < 0 ? undefined : a[i + 1]; };
 const out = (o) => console.log(JSON.stringify(o));
@@ -79,6 +80,53 @@ test('SessionStart: get_started for BRAINLINK_DOMAIN as additionalContext', () =
   assert.equal(r.status, 0);
   assert.equal(JSON.parse(r.out).hookSpecificOutput.hookEventName, 'SessionStart');
   assert.match(ctx(r.out), /rules for acme/);
+});
+
+test('SessionStart: a stale CLI build is said in the hook\'s own words; no stderr text reaches the context', () => {
+  const e = env();
+  const line = 'Warning: this brainlink build is older than its source, so recent fixes are missing.';
+  const input = { session_id: 's1', cwd: e.root };
+  const quiet = ctx(e.run('session-start.mjs', input, { BRAINLINK_DOMAIN: 'acme' }).out);
+  assert.doesNotMatch(quiet, /Warning:/);
+  // The stub's line carries a path, a token and a control character after the
+  // part that is matched: none of it is passed on.
+  const stale = ctx(e.run('session-start.mjs', input, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'stale' }).out);
+  assert.match(stale, /rules for acme/);
+  assert.ok(stale.endsWith(line));
+  assert.doesNotMatch(stale, /debug noise|from the server|\/x\/cli|SECRET|\u0007|run this/);
+  // A failed call still warns: a stale build may be why it failed.
+  const failed = ctx(e.run('session-start.mjs', input, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'stalefail' }).out);
+  assert.match(failed, /call get_started\(\{ domain: 'acme' \}\)/);
+  assert.ok(failed.endsWith(line));
+  // The rebuild command names the checkout the CLI on disk sits in, when it
+  // sits in one (`<checkout>/dist/index.js` beside `<checkout>/src`).
+  mkdirSync(join(e.root, 'src'));
+  const linked = ctx(e.run('session-start.mjs', input, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'stale' }).out);
+  assert.match(linked, /fixes are missing\. Rebuild: yarn --cwd "[^"]*bl-hooks-[^"]*" build$/);
+  assert.doesNotMatch(linked, /\/x\/cli|SECRET/);
+});
+
+test('staleWarning: the rebuild command only for a checkout that resolves and has a plain path', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bl-stale-'));
+  const cli = (name) => {
+    mkdirSync(join(root, name, 'dist'), { recursive: true });
+    mkdirSync(join(root, name, 'src'));
+    writeFileSync(join(root, name, 'dist', 'index.js'), '');
+    return join(root, name, 'dist', 'index.js');
+  };
+  const said = 'Warning: this brainlink build is older than its source, so recent fixes are missing.';
+  const stderr = 'Warning: this brainlink build is older than its source, anything at all';
+  const plain = cli('plain');
+  assert.equal(staleWarning(plain, 'error: not logged in'), '');
+  assert.match(staleWarning(plain, stderr), /^Warning: [^"]* Rebuild: yarn --cwd "[^"]*\/plain" build$/);
+  // A shell would expand these inside the quotes, so the command is left out.
+  assert.equal(staleWarning(cli('a$HOME'), stderr), said);
+  assert.equal(staleWarning(cli('a`id`'), stderr), said);
+  assert.equal(staleWarning(cli('a"b'), stderr), said);
+  assert.equal(staleWarning(cli('a\\\\b'), stderr), said);
+  assert.equal(staleWarning(cli('a\\'), stderr), said);
+  // The CLI went away after it ran: the warning stands, and nothing throws.
+  assert.equal(staleWarning(join(root, 'gone', 'dist', 'index.js'), stderr), said);
 });
 
 test('SessionStart: domain from .brainlink file; a no-domain hint when absent', () => {

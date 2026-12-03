@@ -3,7 +3,7 @@
 // no hook blocks on purpose either.
 // The `brainlink` CLI holds its own login; nothing secret is read or printed here.
 import { spawnSync } from 'node:child_process';
-import { readFileSync, existsSync, statSync, accessSync, constants } from 'node:fs';
+import { readFileSync, existsSync, statSync, accessSync, realpathSync, constants } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
 
@@ -41,27 +41,54 @@ function cliPath() {
   return null;
 }
 
-// Run `brainlink <args>`; returns stdout, or null on a missing CLI, timeout,
-// non-zero exit (not logged in, server down) or empty output.
-export function brainlink(args, timeoutMs) {
+// How the CLI's line for a build older than its source starts (cli/src/stale.ts
+// in ugglr/brainlink). stderr only answers whether it is there: on a failed
+// call the CLI also writes the server's error body to stderr, so no stderr
+// text is passed on. The sentence is built here, and names the checkout only
+// when the CLI on disk is `<checkout>/dist/index.js`, as `npm link` leaves it,
+// and the path is plain: the command is there to be run, and inside double
+// quotes a shell still reads `$`, backticks and backslashes. A Windows path
+// has backslashes, so there the warning comes without the command.
+const STALE_BUILD = 'Warning: this brainlink build is older than its source';
+const PLAIN_PATH = /^[\p{L}\p{N} _.@+/-]{1,200}$/u;
+export function staleWarning(cli, stderr) {
+  if (!stderr.split('\n').some((line) => line.startsWith(STALE_BUILD))) return '';
+  let rebuild = '';
+  try {
+    const root = dirname(dirname(realpathSync(cli)));
+    if (existsSync(join(root, 'src')) && PLAIN_PATH.test(root)) rebuild = ` Rebuild: yarn --cwd "${root}" build`;
+  } catch {
+    /* the CLI moved since it ran: warn without the command */
+  }
+  return `${STALE_BUILD}, so recent fixes are missing.${rebuild}`;
+}
+export const NO_RESULT = { out: null, warnings: '' };
+
+// Run `brainlink <args>`. `out` is stdout, or null on a missing CLI, timeout,
+// non-zero exit (not logged in, server down) or empty output. `warnings` is
+// the stale-build warning, if the CLI printed its own, kept when the call
+// failed too.
+export function runBrainlink(args, timeoutMs) {
   try {
     const cli = cliPath();
-    if (!cli) return null;
+    if (!cli) return NO_RESULT;
     const r = spawnSync(cli, args, {
       env: { ...process.env, PATH: SAFE_DIRS.join(delimiter) },
       encoding: 'utf8',
       timeout: Math.min(timeoutMs, Number(process.env.BRAINLINK_HOOK_TIMEOUT_MS) || Infinity),
       killSignal: 'SIGKILL',
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: ['ignore', 'pipe', 'pipe'],
       maxBuffer: 4 * 1024 * 1024,
     });
-    if (r.error || r.status !== 0) return null;
-    const out = (r.stdout || '').trim();
-    return out || null;
+    const out = r.error || r.status !== 0 ? null : (r.stdout || '').trim() || null;
+    return { out, warnings: staleWarning(cli, r.stderr || '') };
   } catch {
-    return null;
+    return NO_RESULT;
   }
 }
+
+// The same call for a caller that wants stdout alone.
+export const brainlink = (args, timeoutMs) => runBrainlink(args, timeoutMs).out;
 
 // Longest run of whole lines of `text` that fits in `max` UTF-8 bytes. One
 // memory is one line, so a cut never lands mid-hit; '' if the first line alone is too big.
