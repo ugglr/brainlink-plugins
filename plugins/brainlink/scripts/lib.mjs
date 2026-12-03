@@ -41,15 +41,20 @@ function cliPath() {
   return null;
 }
 
+// The CLI's line for a build older than its source (cli/src/stale.ts in
+// ugglr/brainlink). Matched whole: on a failed call the CLI also writes the
+// server's error body to stderr, and none of that is ours to pass on.
+const STALE_BUILD = 'Warning: this brainlink build is older than its source';
+export const NO_RESULT = { out: null, warnings: '' };
+
 // Run `brainlink <args>`. `out` is stdout, or null on a missing CLI, timeout,
-// non-zero exit (not logged in, server down) or empty output. `warnings` holds
-// the CLI's own `Warning:` lines from stderr (today: its build is older than
-// its source, so fixes are missing), at most two, kept when the call failed
-// too. Nothing else on stderr is passed on.
+// non-zero exit (not logged in, server down) or empty output. `warnings` is
+// the CLI's stale-build line from stderr, if it printed one, kept when the
+// call failed too.
 export function runBrainlink(args, timeoutMs) {
   try {
     const cli = cliPath();
-    if (!cli) return { out: null, warnings: '' };
+    if (!cli) return NO_RESULT;
     const r = spawnSync(cli, args, {
       env: { ...process.env, PATH: SAFE_DIRS.join(delimiter) },
       encoding: 'utf8',
@@ -58,11 +63,11 @@ export function runBrainlink(args, timeoutMs) {
       stdio: ['ignore', 'pipe', 'pipe'],
       maxBuffer: 4 * 1024 * 1024,
     });
-    const warnings = (r.stderr || '').split('\n').filter((line) => line.startsWith('Warning:')).slice(0, 2).join('\n');
+    const warnings = (r.stderr || '').split('\n').find((line) => line.startsWith(STALE_BUILD)) ?? '';
     const out = r.error || r.status !== 0 ? null : (r.stdout || '').trim() || null;
-    return { out, warnings };
+    return { out, warnings: cutBytes(warnings, 400) };
   } catch {
-    return { out: null, warnings: '' };
+    return NO_RESULT;
   }
 }
 

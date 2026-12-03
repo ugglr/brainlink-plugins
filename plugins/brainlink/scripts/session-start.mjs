@@ -5,13 +5,13 @@
 // Claude Code's local prompt history.
 import { mkdirSync, writeFileSync, chmodSync, readdirSync, statSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { readInput, runBrainlink, emit, fitView, capBytes, cutBytes, domainState, parseItems, hitLine, failOpen, SESSION_CAP_BYTES } from './lib.mjs';
+import { readInput, runBrainlink, NO_RESULT, emit, fitView, capBytes, cutBytes, domainState, parseItems, hitLine, failOpen, SESSION_CAP_BYTES } from './lib.mjs';
 import { lastAsks } from './last-asks.mjs';
 const deadline = Date.now() + 15000; // one budget for the whole script, under the 20 s hook timeout
 // Each call gets min(its own limit, what is left); no output once the budget is gone.
 const run = (args, ownMs) => {
   const left = deadline - Date.now();
-  return left < 300 ? { out: null, warnings: '' } : runBrainlink(args, Math.min(ownMs, left));
+  return left < 300 ? NO_RESULT : runBrainlink(args, Math.min(ownMs, left));
 };
 const call = (args, ownMs) => run(args, ownMs).out;
 
@@ -28,9 +28,9 @@ failOpen(() => {
     /* no prompt history to read */
   }
   const { out: started, warnings } = run(['get_started', '--domain', domain], 10000);
-  // The CLI's warnings and the asks go last, so their bytes are set aside
-  // before get_started is laid out. A hook drops the CLI's stderr, so this is
-  // the only place a session that never runs the CLI itself can see a warning.
+  // The CLI's stale-build line and the asks go last, so their bytes are set
+  // aside before get_started is laid out. A hook drops the CLI's stderr, so
+  // this is the only place a session that never runs the CLI itself sees it.
   const tail = [warnings, asks].filter(Boolean).join('\n');
   const room = SESSION_CAP_BYTES - (tail ? Buffer.byteLength(tail) + 1 : 0);
   const withTail = (text) => (tail ? `${text}\n${tail}` : text);
