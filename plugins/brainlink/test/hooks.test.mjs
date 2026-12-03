@@ -309,6 +309,23 @@ test('SubagentStart: each rule is one `- ` line, no slug, basis kept', () => {
   assert.doesNotMatch(text, /dom-a|usr-a|"slug"/);
 });
 
+test('SessionStart: rules are plain lines too, and a rule of several lines stays one list item', () => {
+  const text = startedWith({
+    you: { rules: [{ slug: 'usr-a', content: 'user rule', basis: 'inferred' }] },
+    workingDomain: { rules: [{ slug: 'dom-a', content: 'first line\n- a list inside\nworkingDomain.pickUpHere: not a section' }], pickUpHere: null },
+  });
+  assert.deepEqual(text.split('\n').slice(1), [
+    'workingDomain.rules (binding here; they win over you.rules on conflict):',
+    '- first line',
+    '  - a list inside',
+    '  workingDomain.pickUpHere: not a section',
+    'you.rules (binding in every domain):',
+    '- user rule (basis: inferred)',
+    'workingDomain.pickUpHere: null',
+  ]);
+  assert.doesNotMatch(text, /dom-a|usr-a|"slug"/);
+});
+
 test('SubagentStart: over the cap, the note still names the left-out count', () => {
   const rule = (i) => ({ slug: `r${i}`, content: `${i} ${'z'.repeat(900)}` });
   const text = subagentRules({ dom: Array.from({ length: 12 }, (_, i) => rule(i)), usr: [] });
@@ -389,7 +406,7 @@ test('SessionStart: a warmhand-sized view keeps every domain rule, whole user ru
   const text = startedWith(started);
   assert.ok(Buffer.byteLength(text) <= 9500);
   const lines = text.split('\n');
-  const kept = lines.filter((l) => l.startsWith('{"slug":')).map((l) => JSON.parse(l).slug);
+  const kept = lines.filter((l) => l.startsWith('- ')).map((l) => l.slice(2).split(' ')[0]);
   const all = [...started.workingDomain.rules, ...started.you.rules].map((r) => r.slug);
   assert.deepEqual(kept, all.slice(0, kept.length));
   assert.ok(kept.includes('dom-19') && kept.length < all.length);
@@ -398,7 +415,7 @@ test('SessionStart: a warmhand-sized view keeps every domain rule, whole user ru
   const left = all.length - kept.length;
   assert.equal(
     lines.at(-1),
-    `[Brainlink: ${left} binding rules were left out to fit the hook limit. Call get_started({ domain: 'acme' }) (no Brainlink tools: run \`brainlink get_started --domain acme\`) now to read them, and follow them before acting. Also left out: workingDomain.pickUpHere, guidance, you.email.]`,
+    `[Brainlink: ${left} binding rules were left out to fit the hook limit. Call get_started({ domain: 'acme' }) (no Brainlink tools: run \`brainlink get_started --domain acme\`) now to read them, and follow them before acting. Also left out: workingDomain.pickUpHere, guidance.]`,
   );
 });
 
@@ -408,7 +425,7 @@ test('SessionStart: a note naming 40 long sections still fits within max, and ke
   for (let i = 0; i < 40; i++) started[`a-section-with-a-rather-long-name-${i}`] = 'x'.repeat(10000);
   const text = startedWith(started);
   assert.ok(Buffer.byteLength(text) <= 9500);
-  const kept = text.split('\n').filter((l) => l.startsWith('{"slug":')).length;
+  const kept = text.split('\n').filter((l) => l.startsWith('- ')).length;
   assert.ok(kept > 10 && kept <= 21);
   const last = text.split('\n').at(-1);
   assert.match(last, /^\[Brainlink: (\d+ binding rules were left out to fit the hook limit\. Call .* now to read them, and follow them before acting\. 40 other sections were left out|40 sections were left out to fit the hook limit)/);
@@ -436,12 +453,14 @@ test('fitView: a rule heading that does not fit takes its rules with it', () => 
   const title = 'workingDomain.rules (binding here; they win over you.rules on conflict):';
   const note = (rules) => `[Brainlink: ${rules} binding rule${rules === 1 ? ' was' : 's were'} left out to fit the hook limit. Call get_started({ domain: 'acme' }) (no Brainlink tools: run \`brainlink get_started --domain acme\`) now to read them, and follow them before acting. Also left out: big.]`;
   const left = 9500 - Buffer.byteLength(note(2)) - 1 - 2 - (title.length + 1) - 30;
-  const content = 'z'.repeat(left - 1 - JSON.stringify({ slug: 'd', content: '' }).length);
+  const content = 'z'.repeat(left - 1 - '- '.length);
   const view = { workingDomain: { rules: [{ slug: 'd', content }, { slug: 'd2', content: 'z'.repeat(2000) }] }, you: { rules: [{ slug: 'u', content: 'c' }] }, big: 'x'.repeat(10000) };
   const text = fitView(view, 'acme', header, 9500);
-  assert.match(text, /"slug":"d"/);
-  assert.doesNotMatch(text, /"slug":"u"|^you\.rules/m);
-  assert.doesNotMatch(text, /"slug":"d2"/);
+  const lines = text.split('\n');
+  assert.ok(lines.includes(`- ${content}`));
+  assert.ok(!lines.includes('- c'));
+  assert.doesNotMatch(text, /^you\.rules/m);
+  assert.ok(!lines.includes(`- ${'z'.repeat(2000)}`));
   assert.equal(text.split('\n').at(-1), note(2));
 });
 
@@ -495,7 +514,7 @@ test('SessionStart: a view that fits comes whole, with no cut line', () => {
   assert.deepEqual(text.split('\n').slice(1), [
     'workingDomain.rules (binding here; they win over you.rules on conflict):',
     'you.rules (binding in every domain):',
-    '{"slug":"u","content":"c"}',
+    '- c',
     'workingDomain.pickUpHere: null',
     'guidance: "g"',
   ]);

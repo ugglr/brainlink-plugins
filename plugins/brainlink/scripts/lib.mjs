@@ -162,7 +162,18 @@ const META = new Set([
   'includeHint',
 ]);
 
-export function fitView(view, domain, header, max, ruleLine = (r) => JSON.stringify(r)) {
+// A rule as the model follows it: its text, and the mark when the user did not
+// say it. No slug: a session follows its rules in every reply and edits one
+// almost never, and search({ tags: ['always-on'] }) names them when it does.
+// A rule of several lines stays one list item: its later lines are indented,
+// so none can read as the next rule or as a section. Anything that is not a
+// rule with text is shown as it came, never dropped.
+const ruleLine = (r) =>
+  typeof r?.content === 'string'
+    ? `- ${r.content.replace(/\n/g, '\n  ')}${r.basis ? ` (basis: ${r.basis})` : ''}`
+    : JSON.stringify(r);
+
+export function fitView(view, domain, header, max) {
   const sections = new Map();
   const add = (name, value) => META.has(name) || sections.set(name, value);
   for (const [k, v] of Object.entries(view)) {
