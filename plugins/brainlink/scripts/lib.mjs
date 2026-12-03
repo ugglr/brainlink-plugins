@@ -45,12 +45,20 @@ function cliPath() {
 // in ugglr/brainlink). stderr only answers whether it is there: on a failed
 // call the CLI also writes the server's error body to stderr, so no stderr
 // text is passed on. The sentence is built here, and names the checkout only
-// when the CLI on disk is `<checkout>/dist/index.js`, as `npm link` leaves it.
+// when the CLI on disk is `<checkout>/dist/index.js`, as `npm link` leaves it,
+// and the path is plain: the command is there to be run, and inside double
+// quotes a shell still expands `$` and backticks.
 const STALE_BUILD = 'Warning: this brainlink build is older than its source';
-function staleWarning(cli, stderr) {
+const PLAIN_PATH = /^[\p{L}\p{N} _.@+:\\/-]{1,200}$/u;
+export function staleWarning(cli, stderr) {
   if (!stderr.split('\n').some((line) => line.startsWith(STALE_BUILD))) return '';
-  const root = dirname(dirname(realpathSync(cli)));
-  const rebuild = existsSync(join(root, 'src')) ? ` Rebuild: yarn --cwd "${root}" build` : '';
+  let rebuild = '';
+  try {
+    const root = dirname(dirname(realpathSync(cli)));
+    if (existsSync(join(root, 'src')) && PLAIN_PATH.test(root)) rebuild = ` Rebuild: yarn --cwd "${root}" build`;
+  } catch {
+    /* the CLI moved since it ran: warn without the command */
+  }
   return `${STALE_BUILD}, so recent fixes are missing.${rebuild}`;
 }
 export const NO_RESULT = { out: null, warnings: '' };
@@ -72,7 +80,7 @@ export function runBrainlink(args, timeoutMs) {
       maxBuffer: 4 * 1024 * 1024,
     });
     const out = r.error || r.status !== 0 ? null : (r.stdout || '').trim() || null;
-    return { out, warnings: cutBytes(staleWarning(cli, r.stderr || ''), 400) };
+    return { out, warnings: staleWarning(cli, r.stderr || '') };
   } catch {
     return NO_RESULT;
   }

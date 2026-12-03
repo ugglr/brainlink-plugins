@@ -6,7 +6,7 @@ import { readFileSync, symlinkSync, mkdtempSync, writeFileSync, chmodSync, mkdir
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { matchTool, fitView } from '../scripts/lib.mjs';
+import { matchTool, fitView, staleWarning } from '../scripts/lib.mjs';
 
 const scripts = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
 
@@ -104,6 +104,27 @@ test('SessionStart: a stale CLI build is said in the hook\'s own words; no stder
   const linked = ctx(e.run('session-start.mjs', input, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'stale' }).out);
   assert.match(linked, /fixes are missing\. Rebuild: yarn --cwd "[^"]*bl-hooks-[^"]*" build$/);
   assert.doesNotMatch(linked, /\/x\/cli|SECRET/);
+});
+
+test('staleWarning: the rebuild command only for a checkout that resolves and has a plain path', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bl-stale-'));
+  const cli = (name) => {
+    mkdirSync(join(root, name, 'dist'), { recursive: true });
+    mkdirSync(join(root, name, 'src'));
+    writeFileSync(join(root, name, 'dist', 'index.js'), '');
+    return join(root, name, 'dist', 'index.js');
+  };
+  const said = 'Warning: this brainlink build is older than its source, so recent fixes are missing.';
+  const stderr = 'Warning: this brainlink build is older than its source, anything at all';
+  const plain = cli('plain');
+  assert.equal(staleWarning(plain, 'error: not logged in'), '');
+  assert.match(staleWarning(plain, stderr), /^Warning: [^"]* Rebuild: yarn --cwd "[^"]*\/plain" build$/);
+  // A shell would expand these inside the quotes, so the command is left out.
+  assert.equal(staleWarning(cli('a$HOME'), stderr), said);
+  assert.equal(staleWarning(cli('a`id`'), stderr), said);
+  assert.equal(staleWarning(cli('a"b'), stderr), said);
+  // The CLI went away after it ran: the warning stands, and nothing throws.
+  assert.equal(staleWarning(join(root, 'gone', 'dist', 'index.js'), stderr), said);
 });
 
 test('SessionStart: domain from .brainlink file; a no-domain hint when absent', () => {
