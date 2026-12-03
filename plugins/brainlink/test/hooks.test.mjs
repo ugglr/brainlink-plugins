@@ -123,6 +123,8 @@ test('staleWarning: the rebuild command only for a checkout that resolves and ha
   assert.equal(staleWarning(cli('a$HOME'), stderr), said);
   assert.equal(staleWarning(cli('a`id`'), stderr), said);
   assert.equal(staleWarning(cli('a"b'), stderr), said);
+  assert.equal(staleWarning(cli('a\\\\b'), stderr), said);
+  assert.equal(staleWarning(cli('a\\'), stderr), said);
   // The CLI went away after it ran: the warning stands, and nothing throws.
   assert.equal(staleWarning(join(root, 'gone', 'dist', 'index.js'), stderr), said);
 });

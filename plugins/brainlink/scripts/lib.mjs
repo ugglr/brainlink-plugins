@@ -47,9 +47,10 @@ function cliPath() {
 // text is passed on. The sentence is built here, and names the checkout only
 // when the CLI on disk is `<checkout>/dist/index.js`, as `npm link` leaves it,
 // and the path is plain: the command is there to be run, and inside double
-// quotes a shell still expands `$` and backticks.
+// quotes a shell still reads `$`, backticks and backslashes. A Windows path
+// has backslashes, so there the warning comes without the command.
 const STALE_BUILD = 'Warning: this brainlink build is older than its source';
-const PLAIN_PATH = /^[\p{L}\p{N} _.@+:\\/-]{1,200}$/u;
+const PLAIN_PATH = /^[\p{L}\p{N} _.@+/-]{1,200}$/u;
 export function staleWarning(cli, stderr) {
   if (!stderr.split('\n').some((line) => line.startsWith(STALE_BUILD))) return '';
   let rebuild = '';
