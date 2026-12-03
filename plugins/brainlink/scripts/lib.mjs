@@ -170,7 +170,7 @@ const META = new Set([
 // rule with text is shown as it came, never dropped.
 const ruleLine = (r) =>
   typeof r?.content === 'string'
-    ? `- ${r.content.replace(/\n/g, '\n  ')}${r.basis ? ` (basis: ${r.basis})` : ''}`
+    ? `- ${r.content.replace(/\r\n?|\n/g, '\n  ')}${r.basis ? ` (basis: ${r.basis})` : ''}`
     : JSON.stringify(r);
 
 export function fitView(view, domain, header, max) {

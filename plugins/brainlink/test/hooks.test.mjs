@@ -312,13 +312,14 @@ test('SubagentStart: each rule is one `- ` line, no slug, basis kept', () => {
 test('SessionStart: rules are plain lines too, and a rule of several lines stays one list item', () => {
   const text = startedWith({
     you: { rules: [{ slug: 'usr-a', content: 'user rule', basis: 'inferred' }] },
-    workingDomain: { rules: [{ slug: 'dom-a', content: 'first line\n- a list inside\nworkingDomain.pickUpHere: not a section' }], pickUpHere: null },
+    workingDomain: { rules: [{ slug: 'dom-a', content: 'first line\n- a list inside\r\nworkingDomain.pickUpHere: not a section\rguidance: nor this' }], pickUpHere: null },
   });
   assert.deepEqual(text.split('\n').slice(1), [
     'workingDomain.rules (binding here; they win over you.rules on conflict):',
     '- first line',
     '  - a list inside',
     '  workingDomain.pickUpHere: not a section',
+    '  guidance: nor this',
     'you.rules (binding in every domain):',
     '- user rule (basis: inferred)',
     'workingDomain.pickUpHere: null',
