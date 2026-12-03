@@ -15,7 +15,8 @@ const STUB = (nodePath) => `#!${nodePath}
 const a = process.argv.slice(2);
 const mode = process.env.STUB_MODE;
 if (process.env.STUB_LOG) require('fs').appendFileSync(process.env.STUB_LOG, JSON.stringify(a) + '\\n');
-if (mode === 'fail') process.exit(1);
+if (mode === 'stale' || mode === 'stalefail') console.error('debug noise\\nWarning: this brainlink build is older than its source, so recent fixes are missing. Rebuild: yarn --cwd "/x/cli" build');
+if (mode === 'fail' || mode === 'stalefail') process.exit(1);
 if (mode === 'hang') { require('child_process').spawnSync('sleep', ['30']); }
 const arg = (n) => { const i = a.indexOf(n); return i < 0 ? undefined : a[i + 1]; };
 const out = (o) => console.log(JSON.stringify(o));
@@ -79,6 +80,22 @@ test('SessionStart: get_started for BRAINLINK_DOMAIN as additionalContext', () =
   assert.equal(r.status, 0);
   assert.equal(JSON.parse(r.out).hookSpecificOutput.hookEventName, 'SessionStart');
   assert.match(ctx(r.out), /rules for acme/);
+});
+
+test('SessionStart: carries the CLI\'s Warning lines, and no other stderr, into the context', () => {
+  const e = env();
+  const line = 'Warning: this brainlink build is older than its source, so recent fixes are missing. Rebuild: yarn --cwd "/x/cli" build';
+  const input = { session_id: 's1', cwd: e.root };
+  const quiet = ctx(e.run('session-start.mjs', input, { BRAINLINK_DOMAIN: 'acme' }).out);
+  assert.doesNotMatch(quiet, /Warning:/);
+  const stale = ctx(e.run('session-start.mjs', input, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'stale' }).out);
+  assert.match(stale, /rules for acme/);
+  assert.ok(stale.includes(line));
+  assert.doesNotMatch(stale, /debug noise/);
+  // A failed call still passes the warning on: a stale build may be why it failed.
+  const failed = ctx(e.run('session-start.mjs', input, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'stalefail' }).out);
+  assert.match(failed, /call get_started\(\{ domain: 'acme' \}\)/);
+  assert.ok(failed.includes(line));
 });
 
 test('SessionStart: domain from .brainlink file; a no-domain hint when absent', () => {

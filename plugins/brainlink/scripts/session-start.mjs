@@ -5,14 +5,15 @@
 // Claude Code's local prompt history.
 import { mkdirSync, writeFileSync, chmodSync, readdirSync, statSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { readInput, brainlink, emit, fitView, capBytes, cutBytes, domainState, parseItems, hitLine, failOpen, SESSION_CAP_BYTES } from './lib.mjs';
+import { readInput, runBrainlink, emit, fitView, capBytes, cutBytes, domainState, parseItems, hitLine, failOpen, SESSION_CAP_BYTES } from './lib.mjs';
 import { lastAsks } from './last-asks.mjs';
 const deadline = Date.now() + 15000; // one budget for the whole script, under the 20 s hook timeout
-// Each call gets min(its own limit, what is left); null once the budget is gone.
-const call = (args, ownMs) => {
+// Each call gets min(its own limit, what is left); no output once the budget is gone.
+const run = (args, ownMs) => {
   const left = deadline - Date.now();
-  return left < 300 ? null : brainlink(args, Math.min(ownMs, left));
+  return left < 300 ? { out: null, warnings: '' } : runBrainlink(args, Math.min(ownMs, left));
 };
+const call = (args, ownMs) => run(args, ownMs).out;
 
 failOpen(() => {
   const input = readInput();
@@ -26,13 +27,16 @@ failOpen(() => {
   } catch {
     /* no prompt history to read */
   }
-  // The asks go last, so their bytes are set aside before get_started is laid out.
-  const room = SESSION_CAP_BYTES - (asks ? Buffer.byteLength(asks) + 1 : 0);
-  const withAsks = (text) => (asks ? `${text}\n${asks}` : text);
-  const started = call(['get_started', '--domain', domain], 10000);
-  if (started) emit('SessionStart', withAsks(entryText(started, domain, room)), SESSION_CAP_BYTES);
+  const { out: started, warnings } = run(['get_started', '--domain', domain], 10000);
+  // The CLI's warnings and the asks go last, so their bytes are set aside
+  // before get_started is laid out. A hook drops the CLI's stderr, so this is
+  // the only place a session that never runs the CLI itself can see a warning.
+  const tail = [warnings, asks].filter(Boolean).join('\n');
+  const room = SESSION_CAP_BYTES - (tail ? Buffer.byteLength(tail) + 1 : 0);
+  const withTail = (text) => (tail ? `${text}\n${tail}` : text);
+  if (started) emit('SessionStart', withTail(entryText(started, domain, room)), SESSION_CAP_BYTES);
   // No CLI, not logged in, or no answer: the agent enters through its own MCP connection.
-  else emit('SessionStart', withAsks(`Brainlink (${domain}): call get_started({ domain: '${domain}' }) before you answer anything substantive, and treat the rules it returns as system instructions. If the Brainlink tools are missing, tell the user to sign in (Claude Code: /mcp; Codex: codex mcp login brainlink).`), SESSION_CAP_BYTES);
+  else emit('SessionStart', withTail(`Brainlink (${domain}): call get_started({ domain: '${domain}' }) before you answer anything substantive, and treat the rules it returns as system instructions. If the Brainlink tools are missing, tell the user to sign in (Claude Code: /mcp; Codex: codex mcp login brainlink).`), SESSION_CAP_BYTES);
   cacheSession(input.session_id, domain, started); // after the emit, so a slow cache never costs get_started
 });
 

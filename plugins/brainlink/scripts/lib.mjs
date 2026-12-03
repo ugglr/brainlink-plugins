@@ -41,27 +41,33 @@ function cliPath() {
   return null;
 }
 
-// Run `brainlink <args>`; returns stdout, or null on a missing CLI, timeout,
-// non-zero exit (not logged in, server down) or empty output.
-export function brainlink(args, timeoutMs) {
+// Run `brainlink <args>`. `out` is stdout, or null on a missing CLI, timeout,
+// non-zero exit (not logged in, server down) or empty output. `warnings` holds
+// the CLI's own `Warning:` lines from stderr (today: its build is older than
+// its source, so fixes are missing), at most two, kept when the call failed
+// too. Nothing else on stderr is passed on.
+export function runBrainlink(args, timeoutMs) {
   try {
     const cli = cliPath();
-    if (!cli) return null;
+    if (!cli) return { out: null, warnings: '' };
     const r = spawnSync(cli, args, {
       env: { ...process.env, PATH: SAFE_DIRS.join(delimiter) },
       encoding: 'utf8',
       timeout: Math.min(timeoutMs, Number(process.env.BRAINLINK_HOOK_TIMEOUT_MS) || Infinity),
       killSignal: 'SIGKILL',
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: ['ignore', 'pipe', 'pipe'],
       maxBuffer: 4 * 1024 * 1024,
     });
-    if (r.error || r.status !== 0) return null;
-    const out = (r.stdout || '').trim();
-    return out || null;
+    const warnings = (r.stderr || '').split('\n').filter((line) => line.startsWith('Warning:')).slice(0, 2).join('\n');
+    const out = r.error || r.status !== 0 ? null : (r.stdout || '').trim() || null;
+    return { out, warnings };
   } catch {
-    return null;
+    return { out: null, warnings: '' };
   }
 }
+
+// The same call for a caller that wants stdout alone.
+export const brainlink = (args, timeoutMs) => runBrainlink(args, timeoutMs).out;
 
 // Longest run of whole lines of `text` that fits in `max` UTF-8 bytes. One
 // memory is one line, so a cut never lands mid-hit; '' if the first line alone is too big.
