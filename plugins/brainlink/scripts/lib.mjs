@@ -3,7 +3,7 @@
 // no hook blocks on purpose either.
 // The `brainlink` CLI holds its own login; nothing secret is read or printed here.
 import { spawnSync } from 'node:child_process';
-import { readFileSync, existsSync, statSync, accessSync, constants } from 'node:fs';
+import { readFileSync, existsSync, statSync, accessSync, realpathSync, constants } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
 
@@ -41,16 +41,24 @@ function cliPath() {
   return null;
 }
 
-// The CLI's line for a build older than its source (cli/src/stale.ts in
-// ugglr/brainlink). Matched whole: on a failed call the CLI also writes the
-// server's error body to stderr, and none of that is ours to pass on.
+// How the CLI's line for a build older than its source starts (cli/src/stale.ts
+// in ugglr/brainlink). stderr only answers whether it is there: on a failed
+// call the CLI also writes the server's error body to stderr, so no stderr
+// text is passed on. The sentence is built here, and names the checkout only
+// when the CLI on disk is `<checkout>/dist/index.js`, as `npm link` leaves it.
 const STALE_BUILD = 'Warning: this brainlink build is older than its source';
+function staleWarning(cli, stderr) {
+  if (!stderr.split('\n').some((line) => line.startsWith(STALE_BUILD))) return '';
+  const root = dirname(dirname(realpathSync(cli)));
+  const rebuild = existsSync(join(root, 'src')) ? ` Rebuild: yarn --cwd "${root}" build` : '';
+  return `${STALE_BUILD}, so recent fixes are missing.${rebuild}`;
+}
 export const NO_RESULT = { out: null, warnings: '' };
 
 // Run `brainlink <args>`. `out` is stdout, or null on a missing CLI, timeout,
 // non-zero exit (not logged in, server down) or empty output. `warnings` is
-// the CLI's stale-build line from stderr, if it printed one, kept when the
-// call failed too.
+// the stale-build warning, if the CLI printed its own, kept when the call
+// failed too.
 export function runBrainlink(args, timeoutMs) {
   try {
     const cli = cliPath();
@@ -63,9 +71,8 @@ export function runBrainlink(args, timeoutMs) {
       stdio: ['ignore', 'pipe', 'pipe'],
       maxBuffer: 4 * 1024 * 1024,
     });
-    const warnings = (r.stderr || '').split('\n').find((line) => line.startsWith(STALE_BUILD)) ?? '';
     const out = r.error || r.status !== 0 ? null : (r.stdout || '').trim() || null;
-    return { out, warnings: cutBytes(warnings, 400) };
+    return { out, warnings: cutBytes(staleWarning(cli, r.stderr || ''), 400) };
   } catch {
     return NO_RESULT;
   }
