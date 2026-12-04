@@ -68,7 +68,7 @@ export const NO_RESULT = { out: null, warnings: '' };
 // non-zero exit (not logged in, server down) or empty output. `warnings` is
 // the stale-build warning, if the CLI printed its own, kept when the call
 // failed too.
-// `readOnlyKey` says the server refused a write because the key is read-only.
+// `refused` is '403' or '404' when the server refused the call, else null.
 export function runBrainlink(args, timeoutMs) {
   try {
     const cli = cliPath();
@@ -82,9 +82,9 @@ export function runBrainlink(args, timeoutMs) {
       maxBuffer: 4 * 1024 * 1024,
     });
     const out = r.error || r.status !== 0 ? null : (r.stdout || '').trim() || null;
-    // A refusal because the key is read-only: a yes or no, never the text.
-    const readOnlyKey = out === null && /"code":"key_read_only"/.test(r.stderr || '');
-    return { out, warnings: staleWarning(cli, r.stderr || ''), readOnlyKey };
+    // A refusal (403 or 404 from the server) as its status, never the text.
+    const refused = out === null ? (/"status(?:Code)?":(40[34])\b/.exec(r.stderr || '')?.[1] ?? null) : null;
+    return { out, warnings: staleWarning(cli, r.stderr || ''), refused };
   } catch {
     return NO_RESULT;
   }
@@ -324,16 +324,26 @@ const BL_WRITE = '(?:save|update_\\w+|create_\\w+|open_thread|close_thread|add_l
 const BL_WRITE_CMD = new RegExp(`${AT_CMD}brainlink\\s+${BL_WRITE}\\b`);
 const BL_WRITE_TOOL = new RegExp(`^${BL_WRITE}$`);
 // A board post or check-in goes through brainlink_write but saves nothing
-// durable, so it never silences the nudge: not by MCP (`args.tool`), and not
-// by the CLI (that command is taken out before the test).
-const BOARD_CMD = /brainlink\s+brainlink_write\b[^\n;&|]*\bboard_(?:post|checkin)\b/g;
+// durable, so it never silences the nudge. By MCP, `args.tool` says which
+// tool it fronts; by the CLI, the single-quoted JSON argument does, read as
+// JSON (its top-level `tool`), never by a word anywhere in the command. Such
+// a command is taken out before the test; any other write still counts.
+const GATEWAY_CMD = /brainlink\s+brainlink_write\s+'([^']*)'/g;
+const isBoardPayload = (json) => {
+  try {
+    return String(JSON.parse(json)?.tool ?? '').startsWith('board_');
+  } catch {
+    return false;
+  }
+};
+const withoutBoardCalls = (cmd) => cmd.replace(GATEWAY_CMD, (all, json) => (isBoardPayload(json) ? '' : all));
 export const isBrainlinkWrite = (tool, cmd, args) => {
   if (isWork(cmd)) return false;
   const name = tool.split(/__|\._/).pop();
   if (tool.includes('brainlink') && BL_WRITE_TOOL.test(name)) {
     return !(name === 'brainlink_write' && String(args?.tool ?? '').startsWith('board_'));
   }
-  return BL_WRITE_CMD.test(cmd.replace(BOARD_CMD, ''));
+  return BL_WRITE_CMD.test(withoutBoardCalls(cmd));
 };
 
 // An MCP call that changes something elsewhere: the FIRST verb in the tool's
