@@ -68,6 +68,7 @@ export const NO_RESULT = { out: null, warnings: '' };
 // non-zero exit (not logged in, server down) or empty output. `warnings` is
 // the stale-build warning, if the CLI printed its own, kept when the call
 // failed too.
+// `refused` is '403' or '404' when the server refused the call, else null.
 export function runBrainlink(args, timeoutMs) {
   try {
     const cli = cliPath();
@@ -81,7 +82,9 @@ export function runBrainlink(args, timeoutMs) {
       maxBuffer: 4 * 1024 * 1024,
     });
     const out = r.error || r.status !== 0 ? null : (r.stdout || '').trim() || null;
-    return { out, warnings: staleWarning(cli, r.stderr || '') };
+    // A refusal (403 or 404 from the server) as its status, never the text.
+    const refused = out === null ? (/"status(?:Code)?":(40[34])\b/.exec(r.stderr || '')?.[1] ?? null) : null;
+    return { out, warnings: staleWarning(cli, r.stderr || ''), refused };
   } catch {
     return NO_RESULT;
   }
@@ -320,8 +323,69 @@ export const isWork = (cmd) => WORK_CMD.test(cmd);
 const BL_WRITE = '(?:save|update_\\w+|create_\\w+|open_thread|close_thread|add_links|remove_links|brainlink_write)';
 const BL_WRITE_CMD = new RegExp(`${AT_CMD}brainlink\\s+${BL_WRITE}\\b`);
 const BL_WRITE_TOOL = new RegExp(`^${BL_WRITE}$`);
-export const isBrainlinkWrite = (tool, cmd) =>
-  !isWork(cmd) && ((tool.includes('brainlink') && BL_WRITE_TOOL.test(tool.split(/__|\._/).pop())) || BL_WRITE_CMD.test(cmd));
+// A board post or check-in goes through brainlink_write but saves nothing
+// durable, so it never silences the nudge. By MCP, `args.tool` says which
+// tool it fronts; by the CLI, the argument after `brainlink_write` does, read
+// as the shell would read it (quotes, adjacent segments, escapes) and then as
+// JSON (its top-level `tool`), never by a word anywhere in the command. Such
+// a command is taken out before the test; any other write still counts.
+const GATEWAY_AT = /brainlink\s+brainlink_write\s+/g;
+const isBoardPayload = (json) => {
+  try {
+    return String(JSON.parse(json)?.tool ?? '').startsWith('board_');
+  } catch {
+    return false;
+  }
+};
+// One shell word from cmd[i]: its value and where it ends.
+function shellWord(cmd, i) {
+  let word = '';
+  while (i < cmd.length && !/[\s;&|<>()]/.test(cmd[i])) {
+    const c = cmd[i];
+    if (c === "'") {
+      const end = cmd.indexOf("'", i + 1);
+      if (end < 0) return null;
+      word += cmd.slice(i + 1, end);
+      i = end + 1;
+    } else if (c === '"') {
+      i++;
+      while (i < cmd.length && cmd[i] !== '"') {
+        if (cmd[i] === '\\' && '"\\$`\n'.includes(cmd[i + 1])) i++;
+        word += cmd[i++];
+      }
+      if (i >= cmd.length) return null;
+      i++;
+    } else if (c === '\\') {
+      word += cmd[i + 1] ?? '';
+      i += 2;
+    } else {
+      word += c;
+      i++;
+    }
+  }
+  return { word, end: i };
+}
+const withoutBoardCalls = (cmd) => {
+  let out = '';
+  let from = 0;
+  for (const m of cmd.matchAll(GATEWAY_AT)) {
+    if (m.index < from) continue;
+    const w = shellWord(cmd, m.index + m[0].length);
+    if (w && isBoardPayload(w.word)) {
+      out += cmd.slice(from, m.index);
+      from = w.end;
+    }
+  }
+  return out + cmd.slice(from);
+};
+export const isBrainlinkWrite = (tool, cmd, args) => {
+  if (isWork(cmd)) return false;
+  const name = tool.split(/__|\._/).pop();
+  if (tool.includes('brainlink') && BL_WRITE_TOOL.test(name)) {
+    return !(name === 'brainlink_write' && String(args?.tool ?? '').startsWith('board_'));
+  }
+  return BL_WRITE_CMD.test(withoutBoardCalls(cmd));
+};
 
 // An MCP call that changes something elsewhere: the FIRST verb in the tool's
 // own name (after the server prefix, split on _ - .) decides, so get_post and

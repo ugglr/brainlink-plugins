@@ -8,6 +8,7 @@ Brainlink is one shared memory for your AI clients and teammates. This plugin co
 | `brainlink` skill: call `get_started` first, follow workspace skills | yes | yes |
 | Hook: nudge to save after shipped work | yes | not yet (Codex plugin hooks are unverified) |
 | Hooks: rules at session start, subagent rules, tool triggers | with the `brainlink` CLI (not published yet); without it, one line asking the agent to call `get_started` | not yet |
+| Hook: the domain board (which sessions work in this domain, on any machine, and the messages they leave each other) | with the `brainlink` CLI | not yet |
 | Lean `worker` subagent (shell, file, web and Brainlink tools only) | yes | no (Claude Code agent definition) |
 
 ## Install

@@ -41,7 +41,7 @@ failOpen(() => {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     writeFileSync(f, '{}', { mode: 0o600 });
   };
-  if (isBrainlinkWrite(tool, cmd)) {
+  if (isBrainlinkWrite(tool, cmd, input.tool_input)) {
     touch(wroteFile);
     return;
   }

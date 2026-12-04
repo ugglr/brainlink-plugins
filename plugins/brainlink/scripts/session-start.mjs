@@ -48,7 +48,7 @@ function cacheSession(sessionId, domain, started) {
   const file = join(dataDir, `triggers-${sessionId}.json`);
   for (const f of readdirSync(dataDir)) {
     const p = join(dataDir, f);
-    if (/^(triggers|stop|rules|nudge|wrote|errorfix)-.*\.json$/.test(f) && Date.now() - statSync(p).mtimeMs > 7 * 864e5) rmSync(p, { force: true });
+    if (/^(triggers|stop|rules|nudge|wrote|errorfix|board)-.*\.json$/.test(f) && Date.now() - statSync(p).mtimeMs > 7 * 864e5) rmSync(p, { force: true });
   }
   rmSync(file, { force: true });
   // No SessionStart reaches a subagent; SubagentStart reads its rules here.
