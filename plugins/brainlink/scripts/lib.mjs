@@ -325,10 +325,11 @@ const BL_WRITE_CMD = new RegExp(`${AT_CMD}brainlink\\s+${BL_WRITE}\\b`);
 const BL_WRITE_TOOL = new RegExp(`^${BL_WRITE}$`);
 // A board post or check-in goes through brainlink_write but saves nothing
 // durable, so it never silences the nudge. By MCP, `args.tool` says which
-// tool it fronts; by the CLI, the single-quoted JSON argument does, read as
+// tool it fronts; by the CLI, the argument after `brainlink_write` does, read
+// as the shell would read it (quotes, adjacent segments, escapes) and then as
 // JSON (its top-level `tool`), never by a word anywhere in the command. Such
 // a command is taken out before the test; any other write still counts.
-const GATEWAY_CMD = /brainlink\s+brainlink_write\s+'([^']*)'/g;
+const GATEWAY_AT = /brainlink\s+brainlink_write\s+/g;
 const isBoardPayload = (json) => {
   try {
     return String(JSON.parse(json)?.tool ?? '').startsWith('board_');
@@ -336,7 +337,47 @@ const isBoardPayload = (json) => {
     return false;
   }
 };
-const withoutBoardCalls = (cmd) => cmd.replace(GATEWAY_CMD, (all, json) => (isBoardPayload(json) ? '' : all));
+// One shell word from cmd[i]: its value and where it ends.
+function shellWord(cmd, i) {
+  let word = '';
+  while (i < cmd.length && !/[\s;&|<>()]/.test(cmd[i])) {
+    const c = cmd[i];
+    if (c === "'") {
+      const end = cmd.indexOf("'", i + 1);
+      if (end < 0) return null;
+      word += cmd.slice(i + 1, end);
+      i = end + 1;
+    } else if (c === '"') {
+      i++;
+      while (i < cmd.length && cmd[i] !== '"') {
+        if (cmd[i] === '\\' && '"\\$`\n'.includes(cmd[i + 1])) i++;
+        word += cmd[i++];
+      }
+      if (i >= cmd.length) return null;
+      i++;
+    } else if (c === '\\') {
+      word += cmd[i + 1] ?? '';
+      i += 2;
+    } else {
+      word += c;
+      i++;
+    }
+  }
+  return { word, end: i };
+}
+const withoutBoardCalls = (cmd) => {
+  let out = '';
+  let from = 0;
+  for (const m of cmd.matchAll(GATEWAY_AT)) {
+    if (m.index < from) continue;
+    const w = shellWord(cmd, m.index + m[0].length);
+    if (w && isBoardPayload(w.word)) {
+      out += cmd.slice(from, m.index);
+      from = w.end;
+    }
+  }
+  return out + cmd.slice(from);
+};
 export const isBrainlinkWrite = (tool, cmd, args) => {
   if (isWork(cmd)) return false;
   const name = tool.split(/__|\._/).pop();

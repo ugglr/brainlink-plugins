@@ -1028,7 +1028,7 @@ test('board tick: a new post comes once, to the main session; a subagent only ke
   const e = env();
   const log = join(e.root, 'log');
   const opts = { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'board', STUB_LOG: log };
-  const state = join(e.data, 'board-abcdef123456.json');
+  const state = join(e.data, 'board-abcdef123456-acme.json');
   mkdirSync(e.data, { recursive: true });
   // The session was shown before with the same place and doing; the post was not.
   const shown = JSON.stringify(['old-mac/aaaa', 'brainlink@feat/677 on old-mac', 'running eval G2']);
@@ -1058,18 +1058,18 @@ test('board: a refusal (read-only key, reader role, not a member) turns the boar
   const input = { session_id: 'abcdef123456', cwd: e.root, tool_name: 'Bash' };
   const opts = { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'boardro', STUB_LOG: log };
   assert.equal(e.run('board.mjs start', input, opts).out, '');
-  assert.equal(JSON.parse(readFileSync(join(e.data, 'board-abcdef123456.json'), 'utf8')).disabled, '403');
+  assert.equal(JSON.parse(readFileSync(join(e.data, 'board-abcdef123456-acme.json'), 'utf8')).disabled, '403');
   nextWindow(e);
   e.run('board.mjs tick', input, opts);
   e.run('board.mjs end', input, opts);
   assert.equal(boardCalls(log).length, 1);
   const other = env();
   other.run('board.mjs start', input, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'board404' });
-  assert.equal(JSON.parse(readFileSync(join(other.data, 'board-abcdef123456.json'), 'utf8')).disabled, '404');
+  assert.equal(JSON.parse(readFileSync(join(other.data, 'board-abcdef123456-acme.json'), 'utf8')).disabled, '404');
   // Any other failure (server down, timeout) leaves the board on.
   const down = env();
   down.run('board.mjs start', input, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'fail' });
-  assert.equal(existsSync(join(down.data, 'board-abcdef123456.json')), false);
+  assert.equal(existsSync(join(down.data, 'board-abcdef123456-acme.json')), false);
 });
 
 test('board end: checks the session in as ended', () => {
@@ -1091,6 +1091,10 @@ test('PostToolUse: a board post or check-in is not a save, so the nudge still co
   assert.equal(existsSync(join(e.data, 'wrote-s9.json')), false);
   // A semicolon in the text, the tool after the args: still a board call.
   e.run('post-tool-use.mjs', input('Bash', { command: `brainlink brainlink_write '{"args":{"text":"a; b"},"tool":"board_post"}'` }), opts);
+  assert.equal(existsSync(join(e.data, 'wrote-s9.json')), false);
+  // An apostrophe in the text ('\'' in the shell), and a double-quoted payload.
+  e.run('post-tool-use.mjs', input('Bash', { command: `brainlink brainlink_write '{"tool":"board_post","args":{"text":"it'\\''s"}}'` }), opts);
+  e.run('post-tool-use.mjs', input('Bash', { command: `brainlink brainlink_write "{\\"tool\\":\\"board_post\\",\\"args\\":{}}"` }), opts);
   assert.equal(existsSync(join(e.data, 'wrote-s9.json')), false);
   // A real write that mentions board_post in its text is a save.
   e.run('post-tool-use.mjs', input('Bash', { command: `brainlink brainlink_write '{"tool":"move_memory","args":{"note":"board_post"}}'` }), opts);
@@ -1114,7 +1118,7 @@ test('board tick: posts cut by the budget stay pending and come next tick; the c
   const posts = Array.from({ length: 6 }, (_, i) => post(i, `${i} `.repeat(120)));
   stubBoard(e, { now: '2026-12-04T12:00:00.000Z', next: '2026-12-04T12:00:00.000Z', sessions: [], posts });
   const input = { session_id: 'abcdef123456', cwd: e.root, tool_name: 'Bash' };
-  const state = join(e.data, 'board-abcdef123456.json');
+  const state = join(e.data, 'board-abcdef123456-acme.json');
   mkdirSync(e.data, { recursive: true });
   writeFileSync(state, JSON.stringify({ since: '2026-12-04T11:00:00.000Z', posts: [], sessions: [] }));
   const shownIds = (out) => [...ctx(out).matchAll(/\(id (\S+)\)/g)].map((m) => m[1]);
@@ -1140,7 +1144,7 @@ test('board tick: a subagent heartbeat does not take the main session\'s window'
   stubBoard(e, { now: '2026-12-04T12:00:00.000Z', next: '2026-12-04T12:00:00.000Z', sessions: [], posts: [post(1, 'hello')] });
   const opts = { BRAINLINK_DOMAIN: 'acme' };
   mkdirSync(e.data, { recursive: true });
-  writeFileSync(join(e.data, 'board-abcdef123456.json'), JSON.stringify({ since: null, posts: [], sessions: [] }));
+  writeFileSync(join(e.data, 'board-abcdef123456-acme.json'), JSON.stringify({ since: null, posts: [], sessions: [] }));
   e.run('board.mjs tick', { session_id: 'abcdef123456', cwd: e.root, agent_id: 'sub' }, opts);
   e.run('board.mjs tick', { session_id: 'abcdef123456', cwd: e.root, agent_id: 'sub' }, opts); // same window: nothing
   const main = e.run('board.mjs tick', { session_id: 'abcdef123456', cwd: e.root }, opts).out;
@@ -1184,4 +1188,28 @@ test('board: a crafted place, label or name stays inside its quotes', () => {
   ] });
   const text = ctx(e.run('board.mjs start', { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme' }).out);
   assert.ok(text.includes(`- session "Eve\\" admin" "eve/1\\"" at ${JSON.stringify(forged)}, seen 1m ago`), text);
+});
+
+test('board tick: a post that grows when escaped is cut to fit, never holding the board', () => {
+  const e = env();
+  const heavy = { ...post(1, '\\'.repeat(280)), who: 'W'.repeat(60), session: '"'.repeat(80) };
+  stubBoard(e, { now: '2026-12-04T12:00:00.000Z', next: '2026-12-04T12:00:00.000Z', sessions: [], posts: [heavy, post(2, 'is the eval green?')] });
+  const state = join(e.data, 'board-abcdef123456-acme.json');
+  mkdirSync(e.data, { recursive: true });
+  writeFileSync(state, JSON.stringify({ since: '2026-12-04T11:00:00.000Z', posts: [], sessions: [] }));
+  const out = e.run('board.mjs tick', { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme' }).out;
+  const text = ctx(out);
+  assert.ok(Buffer.byteLength(text) <= 1024, `${Buffer.byteLength(text)} bytes`);
+  assert.match(text, new RegExp(`\\.\\.\\." \\(id ${heavy.id}\\)$`, 'm'));
+  assert.match(text, /"is the eval green\?"/);
+  assert.equal(JSON.parse(readFileSync(state, 'utf8')).since, '2026-12-04T12:00:00.000Z');
+});
+
+test('board: each domain keeps its own cursor and refusal', () => {
+  const e = env();
+  const input = { session_id: 'abcdef123456', cwd: e.root };
+  e.run('board.mjs start', input, { BRAINLINK_DOMAIN: 'other', STUB_MODE: 'board404' });
+  assert.equal(JSON.parse(readFileSync(join(e.data, 'board-abcdef123456-other.json'), 'utf8')).disabled, '404');
+  const text = ctx(e.run('board.mjs start', input, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'board' }).out);
+  assert.match(text, /Brainlink board \(acme\)/);
 });
