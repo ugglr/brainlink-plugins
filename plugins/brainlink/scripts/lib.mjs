@@ -68,6 +68,7 @@ export const NO_RESULT = { out: null, warnings: '' };
 // non-zero exit (not logged in, server down) or empty output. `warnings` is
 // the stale-build warning, if the CLI printed its own, kept when the call
 // failed too.
+// `readOnlyKey` says the server refused a write because the key is read-only.
 export function runBrainlink(args, timeoutMs) {
   try {
     const cli = cliPath();
@@ -81,7 +82,9 @@ export function runBrainlink(args, timeoutMs) {
       maxBuffer: 4 * 1024 * 1024,
     });
     const out = r.error || r.status !== 0 ? null : (r.stdout || '').trim() || null;
-    return { out, warnings: staleWarning(cli, r.stderr || '') };
+    // A refusal because the key is read-only: a yes or no, never the text.
+    const readOnlyKey = out === null && /"code":"key_read_only"/.test(r.stderr || '');
+    return { out, warnings: staleWarning(cli, r.stderr || ''), readOnlyKey };
   } catch {
     return NO_RESULT;
   }
@@ -320,8 +323,18 @@ export const isWork = (cmd) => WORK_CMD.test(cmd);
 const BL_WRITE = '(?:save|update_\\w+|create_\\w+|open_thread|close_thread|add_links|remove_links|brainlink_write)';
 const BL_WRITE_CMD = new RegExp(`${AT_CMD}brainlink\\s+${BL_WRITE}\\b`);
 const BL_WRITE_TOOL = new RegExp(`^${BL_WRITE}$`);
-export const isBrainlinkWrite = (tool, cmd) =>
-  !isWork(cmd) && ((tool.includes('brainlink') && BL_WRITE_TOOL.test(tool.split(/__|\._/).pop())) || BL_WRITE_CMD.test(cmd));
+// A board post or check-in goes through brainlink_write but saves nothing
+// durable, so it never silences the nudge: not by MCP (`args.tool`), and not
+// by the CLI (that command is taken out before the test).
+const BOARD_CMD = /brainlink\s+brainlink_write\b[^\n;&|]*\bboard_(?:post|checkin)\b/g;
+export const isBrainlinkWrite = (tool, cmd, args) => {
+  if (isWork(cmd)) return false;
+  const name = tool.split(/__|\._/).pop();
+  if (tool.includes('brainlink') && BL_WRITE_TOOL.test(name)) {
+    return !(name === 'brainlink_write' && String(args?.tool ?? '').startsWith('board_'));
+  }
+  return BL_WRITE_CMD.test(cmd.replace(BOARD_CMD, ''));
+};
 
 // An MCP call that changes something elsewhere: the FIRST verb in the tool's
 // own name (after the server prefix, split on _ - .) decides, so get_post and
