@@ -62,13 +62,14 @@ function main() {
     if (!claimTick(dataDir, key, 'main')) return;
   }
 
+  // The place on every check-in, not only at start: a start check-in that
+  // never ran (the plugin arrived mid-session) or failed would leave it empty
+  // for the session's life, and a branch switch would leave it stale. Two
+  // small file reads.
   const args = { domain, session };
-  if (event === 'start') {
-    const place = placeOf(cwd, host);
-    if (place) args.place = place;
-  } else if (seen.since) {
-    args.since = seen.since;
-  }
+  const place = placeOf(cwd, host);
+  if (place) args.place = place;
+  if (event !== 'start' && seen.since) args.since = seen.since;
   const view = checkin(args, event === 'start' ? 6000 : 3000, stateFile, seen);
   if (!view || !Array.isArray(view.posts) || !Array.isArray(view.sessions)) return;
 

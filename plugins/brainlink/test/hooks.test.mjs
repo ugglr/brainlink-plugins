@@ -1213,3 +1213,20 @@ test('board: each domain keeps its own cursor and refusal', () => {
   const text = ctx(e.run('board.mjs start', input, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'board' }).out);
   assert.match(text, /Brainlink board \(acme\)/);
 });
+
+test('board tick: sends the place too, so a session that missed its start check-in, or switched branch, has one', () => {
+  const e = env();
+  const log = join(e.root, 'log');
+  stubBoard(e, { now: '2026-12-04T12:00:00.000Z', next: '2026-12-04T12:00:00.000Z', sessions: [], posts: [] });
+  mkdirSync(join(e.root, '.git'));
+  writeFileSync(join(e.root, '.git', 'HEAD'), 'ref: refs/heads/feat/a\n');
+  const input = { session_id: 'abcdef123456', cwd: e.root };
+  e.run('board.mjs tick', input, { BRAINLINK_DOMAIN: 'acme' }); // no start ran
+  writeFileSync(join(e.root, '.git', 'HEAD'), 'ref: refs/heads/feat/b\n');
+  nextWindow(e);
+  e.run('board.mjs tick', input, { BRAINLINK_DOMAIN: 'acme' });
+  const places = boardCalls(log).map((c) => c.args.place);
+  assert.equal(places.length, 2);
+  assert.match(places[0], /@feat\/a on /);
+  assert.match(places[1], /@feat\/b on /);
+});
