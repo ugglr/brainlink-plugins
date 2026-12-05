@@ -1230,3 +1230,15 @@ test('board tick: sends the place too, so a session that missed its start check-
   assert.match(places[0], /@feat\/a on /);
   assert.match(places[1], /@feat\/b on /);
 });
+
+test('board start: lists live claims and how to claim; a tick does not repeat them', () => {
+  const e = env();
+  stubBoard(e, { now: '2026-12-04T12:00:00.000Z', next: '2026-12-04T12:00:00.000Z', sessions: [], posts: [],
+    claims: [{ key: 'issue#720', who: 'Carl', session: 'mac-a/1', since: '2026-12-04T11:58:00.000Z' }] });
+  const input = { session_id: 'abcdef123456', cwd: e.root };
+  const start = ctx(e.run('board.mjs start', input, { BRAINLINK_DOMAIN: 'acme' }).out);
+  assert.match(start, /^- claim "issue#720" by "Carl" "mac-a\/1", 2m ago$/m);
+  assert.match(start, /tool 'board_claim' with \{ domain, session, key \}/);
+  nextWindow(e);
+  assert.equal(e.run('board.mjs tick', input, { BRAINLINK_DOMAIN: 'acme' }).out, '');
+});
