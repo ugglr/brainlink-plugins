@@ -1298,3 +1298,47 @@ test('board start: lists live claims and how to claim; a tick does not repeat th
   nextWindow(e);
   assert.equal(e.run('board.mjs tick', input, { BRAINLINK_DOMAIN: 'acme' }).out, '');
 });
+
+test('board: the label is fixed at the first start, whatever the hostname is later', () => {
+  const e = env();
+  const log = join(e.root, 'log');
+  const pre = join(e.root, 'host.mjs');
+  writeFileSync(pre, `import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module'; os.hostname = () => process.env.FAKE_HOST; syncBuiltinESMExports();`);
+  const run = (script, host) => e.run(script, { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'boardempty', STUB_LOG: log, FAKE_HOST: host, NODE_OPTIONS: `--import ${pre}` });
+  run('board.mjs start', 'home-wifi');
+  nextWindow(e);
+  run('board.mjs tick', 'office');
+  run('board.mjs end', 'cafe');
+  assert.deepEqual([...new Set(boardCalls(log).map((c) => c.args.session))], ['home-wifi/abcdef12']);
+});
+
+const RESUMED = {
+  restored: [{ key: 'issue#762', at: '2026-12-04T10:00:00.000Z' }],
+  expired: ['issue#700'],
+  missed: { total: 5, posts: [
+    { id: '00000002-1111-4111-8111-111111111111', who: 'Eve', text: 'second', at: '2026-12-04T11:50:00.000Z' },
+    { id: '00000001-1111-4111-8111-111111111111', who: 'Bob', text: 'taken over: issue#762 is mine now', at: '2026-12-04T11:40:00.000Z' },
+  ] },
+};
+const quietView = { now: '2026-12-04T12:00:00.000Z', next: '2026-12-04T12:00:00.000Z', sessions: [], posts: [] };
+
+test('board start: a resume shows the claims back, the expired ones and the missed posts, oldest first', () => {
+  const e = env();
+  stubBoard(e, { ...quietView, you: { session: 'minted-1', resumed: RESUMED } });
+  const text = ctx(e.run('board.mjs start', { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme' }).out);
+  const lines = text.split('\n');
+  assert.equal(lines[1], 'Resumed: this session was away. Claims back: "issue#762". Claims expired: "issue#700".');
+  assert.match(lines[2], /^- missed post "Bob", 20m ago: "taken over: issue#762 is mine now" \(id 00000001-/);
+  assert.match(lines[3], /^- missed post "Eve", 10m ago: "second" \(id 00000002-/);
+  assert.match(lines[4], /^3 more missed posts, not shown; brainlink_read\(.*forYou: true.*\) has them\.$/);
+  // The footer carries the server's label, not the local one.
+  assert.match(text, /You are minted-1\. .*session: 'minted-1'/);
+});
+
+test('board start: no resumed gives the notice it always gave', () => {
+  const e = env();
+  stubBoard(e, quietView);
+  const text = ctx(e.run('board.mjs start', { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme' }).out);
+  assert.match(text, /^Brainlink board \(acme\): no other active sessions, claims or posts for you\. You are [^ ]+\/abcdef12\. /);
+  assert.doesNotMatch(text, /Resumed|missed/);
+});
