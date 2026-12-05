@@ -1152,7 +1152,7 @@ test('board tick: posts for you are shown, posts to all are counted with the cal
   const lines = text.split('\n');
   assert.match(lines[1], /^- post for you .*"for you"/);
   assert.match(lines[2], /^- post for you .*"answer"/);
-  assert.match(lines[3], /^2 new posts to all, not shown; to read: brainlink_read\(\{ tool: 'board_read', args: \{ domain: 'acme', session: '[^']+\/abcdef12' \} \}\)\.$/);
+  assert.match(lines[3], /^2 new posts to all, not shown; to read: brainlink_read\(\{ tool: 'board_read', args: \{ domain: 'acme', session: '[^']+\/abcdef12', since: '2026-12-04T11:00:00.000Z' \} \}\)\.$/);
   assert.doesNotMatch(text, /not yours/);
   const saved = JSON.parse(readFileSync(state, 'utf8'));
   assert.equal(saved.since, '2026-12-04T12:00:00.000Z');
@@ -1294,7 +1294,7 @@ test('board start: lists live claims and how to claim; a tick does not repeat th
   const input = { session_id: 'abcdef123456', cwd: e.root };
   const start = ctx(e.run('board.mjs start', input, { BRAINLINK_DOMAIN: 'acme' }).out);
   assert.match(start, /^- claim "issue#720" by "Carl" "mac-a\/1", 2m ago$/m);
-  assert.match(start, /tool 'board_claim' with \{ domain, session, key \}/);
+  assert.match(start, /tool 'board_claim' with \{ domain, session, key, doing\? \}; refused while someone holds it; released when this session ends\./);
   nextWindow(e);
   assert.equal(e.run('board.mjs tick', input, { BRAINLINK_DOMAIN: 'acme' }).out, '');
 });
