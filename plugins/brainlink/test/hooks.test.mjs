@@ -1,5 +1,5 @@
 // Run: node --test test/hooks.test.mjs
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, symlinkSync, mkdtempSync, writeFileSync, chmodSync, mkdirSync, rmSync, existsSync, statSync, utimesSync, readdirSync } from 'node:fs';
@@ -64,8 +64,12 @@ if (a[0] === 'search') {
 }
 `;
 
+const made = [];
+after(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
+
 function env({ stub = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'bl-hooks-'));
+  made.push(root);
   const bin = join(root, 'bin');
   mkdirSync(bin);
   if (stub) {
@@ -124,6 +128,7 @@ test('SessionStart: a stale CLI build is said in the hook\'s own words; no stder
 
 test('staleWarning: the rebuild command only for a checkout that resolves and has a plain path', () => {
   const root = mkdtempSync(join(tmpdir(), 'bl-stale-'));
+  made.push(root);
   const cli = (name) => {
     mkdirSync(join(root, name, 'dist'), { recursive: true });
     mkdirSync(join(root, name, 'src'));
@@ -1342,7 +1347,7 @@ test('board start: only claims expired after 24 hours away are told; restored an
     stubBoard(e, viewWith(resumed));
     return ctx(e.run('board.mjs start', { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme' }).out);
   };
-  const text = run({ restored: [{ key: 'issue#762' }], expired: ['issue#700', { key: 'file:a' }], missed: { total: 5, posts: [post(1, 'stale post')] } });
+  const text = run({ restored: [{ key: 'issue#762' }], expired: ['issue#700', 'file:a'], missed: { total: 5, posts: [post(1, 'stale post')] } });
   assert.equal(text.split('\n')[1], 'Claims expired after 24 hours away: "issue#700", "file:a".');
   assert.doesNotMatch(text, /Resumed|missed|stale post|issue#762/);
   for (const r of [undefined, { restored: [{ key: 'issue#762' }], expired: [], missed: { total: 1, posts: [post(1, 'stale post')] } }]) {
@@ -1357,4 +1362,31 @@ test('board tick: a session revived after a long idle is told its claims expired
   stubBoard(e, viewWith({ expired: ['issue#700'] }));
   const out = ctx(e.run('board.mjs tick', { session_id: 'abcdef123456', cwd: e.root, tool_name: 'Bash' }, { BRAINLINK_DOMAIN: 'acme' }).out);
   assert.match(out, /Claims expired after 24 hours away: "issue#700"\./);
+});
+
+test('board start: a long expired list ends whole, with the count, within the budget', () => {
+  const lines = (keys) => {
+    const e = env();
+    stubBoard(e, viewWith({ expired: keys }));
+    const text = ctx(e.run('board.mjs start', { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme' }).out);
+    assert.ok(Buffer.byteLength(text) <= 2048);
+    return text.split('\n').filter((l) => l.startsWith('Claims expired'));
+  };
+  const ascii = lines(Array.from({ length: 30 }, (_, i) => `file:${i}-${'x'.repeat(100)}`));
+  assert.equal(ascii.length, 1);
+  assert.match(ascii[0], /^Claims expired after 24 hours away: ("[^"]*", )*"[^"]*", \d+ more\.$/);
+  const wide = lines(Array.from({ length: 40 }, (_, i) => `file:${i}-${'\u00e5'.repeat(30)}`));
+  assert.equal(wide.length, 1);
+  assert.match(wide[0], /^Claims expired after 24 hours away: (("[^"]*", )*"[^"]*", \d+ more|\d+)\.$/);
+});
+
+test('board: claims expired on a subagent heartbeat are told once, at the next main tick', () => {
+  const e = env();
+  stubBoard(e, viewWith({ expired: ['issue#700'] }));
+  const input = { session_id: 'abcdef123456', cwd: e.root, tool_name: 'Bash' };
+  assert.equal(e.run('board.mjs tick', { ...input, agent_id: 'a1' }, { BRAINLINK_DOMAIN: 'acme' }).out, '');
+  stubBoard(e, viewWith(undefined));
+  assert.match(ctx(e.run('board.mjs tick', input, { BRAINLINK_DOMAIN: 'acme' }).out), /Claims expired after 24 hours away: "issue#700"\./);
+  nextWindow(e);
+  assert.equal(e.run('board.mjs tick', input, { BRAINLINK_DOMAIN: 'acme' }).out, '');
 });

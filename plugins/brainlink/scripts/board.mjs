@@ -74,7 +74,12 @@ function main() {
     // A subagent's heartbeat has its own window, so it never takes the main
     // session's turn to read the board.
     if (input.agent_id) {
-      if (claimTick(dataDir, key, 'hb')) checkin({ domain, session }, 3000, stateFile, seen);
+      if (claimTick(dataDir, key, 'hb')) {
+        // The call that revives a session is told the claims that expired,
+        // once: kept for the next main tick or start to tell.
+        const lost = expiredOf(checkin({ domain, session }, 3000, stateFile, seen));
+        if (lost.length) store(stateFile, { ...seen, expired: [...(seen.expired || []), ...lost].slice(0, 100) });
+      }
       return;
     }
     if (!claimTick(dataDir, key, 'main')) return;
@@ -98,7 +103,7 @@ function main() {
   const isStart = event === 'start';
   // Claims this session lost by being away more than 24 hours. Everything
   // else a resume brings back is already in the board view and the posts.
-  const expired = (Array.isArray(view.you?.resumed?.expired) ? view.you.resumed.expired : []).map((k) => quote(k?.key ?? k, 80));
+  const expired = [...(seen.expired || []), ...expiredOf(view)].map((k) => quote(k, 80));
   const now = Date.parse(view.now) || Date.now();
   // Held from last tick first, then the new ones (the server sent only
   // posts for this session; the filter keeps an older server's others out).
@@ -114,7 +119,7 @@ function main() {
   // Posts for you, then (at start) the live claims and the active sessions,
   // each a whole line, within the hook's budget.
   const entries = [
-    ...(expired.length ? [{ render: (max) => `Claims expired after 24 hours away: ${expired.join(', ')}.`.slice(0, max) }] : []),
+    ...(expired.length ? [{ render: (max) => expiredLine(expired, max) }] : []),
     ...mine.map((p) => ({ post: p, render: (max) => postLine(p, now, Math.min(POST_LINE_BYTES, max)) })),
     ...claims.map((c) => ({
       claim: true,
@@ -188,6 +193,22 @@ function sessionLine(s, now, max) {
   const head = `- session ${quote(s.who || 'someone', 64)} ${quote(s.session, 96)}${s.place ? ` at ${quote(s.place, 200)}` : ''}, seen ${ago(now, s.lastSeenAt)}`;
   const room = max - Buffer.byteLength(head) - ', doing '.length;
   return s.doing && room >= 12 ? `${head}, doing ${quote(s.doing, room)}` : head;
+}
+
+function expiredOf(view) {
+  const k = view?.you?.resumed?.expired;
+  return Array.isArray(k) ? k.filter((x) => typeof x === 'string') : [];
+}
+
+// Whole quoted keys while the line fits `max` bytes, then ", N more"; the
+// count alone when not even one fits. Never dropped: the server tells once.
+function expiredLine(quoted, max) {
+  const head = 'Claims expired after 24 hours away:';
+  for (let n = quoted.length; n > 0; n--) {
+    const line = `${head} ${quoted.slice(0, n).join(', ')}${n < quoted.length ? `, ${quoted.length - n} more` : ''}.`;
+    if (Buffer.byteLength(line) <= max) return line;
+  }
+  return `${head} ${quoted.length}.`;
 }
 
 // The text is cut to fit, never the id after it: a reply needs the whole id.
@@ -307,6 +328,7 @@ function load(f) {
       since: typeof s.since === 'string' ? s.since : null,
       posts: Array.isArray(s.posts) ? s.posts : [],
       waiting: Array.isArray(s.waiting) ? s.waiting.filter((p) => p && typeof p.id === 'string') : [],
+      ...(Array.isArray(s.expired) ? { expired: s.expired.filter((k) => typeof k === 'string').slice(0, 100) } : {}),
       ...(typeof s.disabled === 'string' ? { disabled: s.disabled } : {}),
     };
   } catch {
