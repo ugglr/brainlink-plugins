@@ -1113,9 +1113,9 @@ console.log(${JSON.stringify(JSON.stringify(view))});
 };
 const post = (i, text) => ({ id: `0000000${i}-1111-4111-8111-111111111111`, who: 'Eve', session: 'far/1', text, replyTo: null, at: '2026-12-04T11:59:00.000Z' });
 
-test('board tick: posts cut by the budget stay pending and come next tick; the cursor waits for them', () => {
+test('board tick: posts for you cut by the budget stay pending and come next tick; the cursor waits for them', () => {
   const e = env();
-  const posts = Array.from({ length: 6 }, (_, i) => post(i, `${i} `.repeat(120)));
+  const posts = Array.from({ length: 6 }, (_, i) => ({ ...post(i, `${i} `.repeat(120)), forYou: true }));
   stubBoard(e, { now: '2026-12-04T12:00:00.000Z', next: '2026-12-04T12:00:00.000Z', sessions: [], posts });
   const input = { session_id: 'abcdef123456', cwd: e.root, tool_name: 'Bash' };
   const state = join(e.data, 'board-abcdef123456-acme.json');
@@ -1136,6 +1136,64 @@ test('board tick: posts cut by the budget stay pending and come next tick; the c
     }
   }
   assert.equal(seenAll.size, 6);
+  assert.equal(JSON.parse(readFileSync(state, 'utf8')).since, '2026-12-04T12:00:00.000Z');
+});
+
+test('board tick: posts for you first, posts to another session skipped, posts to all over budget dropped with a count', () => {
+  const e = env();
+  const long = (i) => ({ ...post(i, `${i} `.repeat(120)) });
+  const posts = [
+    long(1),
+    long(2),
+    long(3),
+    { ...post(4, 'not yours'), to: 'other/2' },
+    { ...post(5, 'for you'), to: 'me/1', forYou: true },
+    { ...post(6, 'answer'), replyTo: '00000009-1111-4111-8111-111111111111', forYou: true },
+  ];
+  stubBoard(e, { now: '2026-12-04T12:00:00.000Z', next: '2026-12-04T12:00:00.000Z', sessions: [], posts });
+  const input = { session_id: 'abcdef123456', cwd: e.root, tool_name: 'Bash' };
+  const state = join(e.data, 'board-abcdef123456-acme.json');
+  mkdirSync(e.data, { recursive: true });
+  writeFileSync(state, JSON.stringify({ since: '2026-12-04T11:00:00.000Z', posts: [], sessions: [] }));
+  const text = ctx(e.run('board.mjs tick', input, { BRAINLINK_DOMAIN: 'acme' }).out);
+  const lines = text.split('\n');
+  assert.match(lines[1], /^- post for you .*"for you"/);
+  assert.match(lines[2], /^- post for you .*"answer"/);
+  assert.doesNotMatch(text, /not yours/);
+  const shownAll = [1, 2, 3].filter((i) => text.includes(`(id 0000000${i}-`)).length;
+  assert.ok(shownAll >= 1 && shownAll < 3, `showed ${shownAll} posts to all`);
+  assert.match(text, new RegExp(`^${3 - shownAll} more posts? to all not shown: `, 'm'));
+  assert.ok(Buffer.byteLength(text) <= 1024);
+  // Nothing waits: the cursor moves on, and every post counts as handled.
+  const saved = JSON.parse(readFileSync(state, 'utf8'));
+  assert.equal(saved.since, '2026-12-04T12:00:00.000Z');
+  assert.equal(saved.posts.length, 6);
+  nextWindow(e);
+  assert.equal(e.run('board.mjs tick', input, { BRAINLINK_DOMAIN: 'acme' }).out, '');
+});
+
+test('board tick: posts for you held by the budget come next tick; posts to all dropped beside them do not come back', () => {
+  const e = env();
+  const mine = Array.from({ length: 4 }, (_, i) => ({ ...post(i, `${i} `.repeat(120)), forYou: true }));
+  const all = [7, 8].map((i) => post(i, `${i} `.repeat(120)));
+  stubBoard(e, { now: '2026-12-04T12:00:00.000Z', next: '2026-12-04T12:00:00.000Z', sessions: [], posts: [...mine, ...all] });
+  const input = { session_id: 'abcdef123456', cwd: e.root, tool_name: 'Bash' };
+  const state = join(e.data, 'board-abcdef123456-acme.json');
+  mkdirSync(e.data, { recursive: true });
+  writeFileSync(state, JSON.stringify({ since: '2026-12-04T11:00:00.000Z', posts: [], sessions: [] }));
+  const ids = (out) => [...ctx(out).matchAll(/\(id (\S+)\)/g)].map((m) => m[1].slice(0, 8));
+  const first = ids(e.run('board.mjs tick', input, { BRAINLINK_DOMAIN: 'acme' }).out);
+  assert.ok(first.length < 4 && first.every((id) => id < '00000004'), `first tick: ${first}`);
+  assert.equal(JSON.parse(readFileSync(state, 'utf8')).since, '2026-12-04T11:00:00.000Z');
+  const shown = new Set(first);
+  for (let i = 0; i < 4 && shown.size < 4; i++) {
+    nextWindow(e);
+    for (const id of ids(e.run('board.mjs tick', input, { BRAINLINK_DOMAIN: 'acme' }).out)) {
+      assert.ok(id < '00000004', `a dropped post to all came back: ${id}`);
+      shown.add(id);
+    }
+  }
+  assert.equal(shown.size, 4);
   assert.equal(JSON.parse(readFileSync(state, 'utf8')).since, '2026-12-04T12:00:00.000Z');
 });
 
