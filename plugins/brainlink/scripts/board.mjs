@@ -82,6 +82,9 @@ function main() {
   const place = placeOf(cwd, host);
   if (place) args.place = place;
   if (event !== 'start' && seen.since) args.since = seen.since;
+  // forYou is also what makes the check-in reply with the board at all:
+  // without `since` or `forYou` the server returns only this session's own
+  // row (brainlink #744).
   args.forYou = true;
   const view = checkin(args, event === 'start' ? 6000 : 3000, stateFile, seen);
   if (!view || !Array.isArray(view.posts) || !Array.isArray(view.sessions)) return;
