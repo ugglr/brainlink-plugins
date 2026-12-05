@@ -1063,7 +1063,10 @@ test('board: a refusal (read-only key, reader role, not a member) turns the boar
   // Any other failure (server down, timeout) leaves the board on.
   const down = env();
   down.run('board.mjs start', input, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'fail' });
-  assert.equal(existsSync(join(down.data, 'board-abcdef123456-acme.json')), false);
+  // The label is stored before the call, so a start that timed out keeps it.
+  const kept = JSON.parse(readFileSync(join(down.data, 'board-abcdef123456-acme.json'), 'utf8'));
+  assert.match(kept.session, /^[^/]+\/abcdef12$/);
+  assert.equal(kept.disabled, undefined);
 });
 
 test('board end: checks the session in as ended', () => {
@@ -1312,33 +1315,46 @@ test('board: the label is fixed at the first start, whatever the hostname is lat
   assert.deepEqual([...new Set(boardCalls(log).map((c) => c.args.session))], ['home-wifi/abcdef12']);
 });
 
-const RESUMED = {
-  restored: [{ key: 'issue#762', at: '2026-12-04T10:00:00.000Z' }],
-  expired: ['issue#700'],
-  missed: { total: 5, posts: [
-    { id: '00000002-1111-4111-8111-111111111111', who: 'Eve', text: 'second', at: '2026-12-04T11:50:00.000Z' },
-    { id: '00000001-1111-4111-8111-111111111111', who: 'Bob', text: 'taken over: issue#762 is mine now', at: '2026-12-04T11:40:00.000Z' },
-  ] },
-};
 const quietView = { now: '2026-12-04T12:00:00.000Z', next: '2026-12-04T12:00:00.000Z', sessions: [], posts: [] };
+const viewWith = (resumed) => ({ ...quietView, you: { session: 'x/abcdef12', resumed } });
 
-test('board start: a resume shows the claims back, the expired ones and the missed posts, oldest first', () => {
-  const e = env();
-  stubBoard(e, { ...quietView, you: { session: 'minted-1', resumed: RESUMED } });
-  const text = ctx(e.run('board.mjs start', { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme' }).out);
-  const lines = text.split('\n');
-  assert.equal(lines[1], 'Resumed: this session was away. Claims back: "issue#762". Claims expired: "issue#700".');
-  assert.match(lines[2], /^- missed post "Bob", 20m ago: "taken over: issue#762 is mine now" \(id 00000001-/);
-  assert.match(lines[3], /^- missed post "Eve", 10m ago: "second" \(id 00000002-/);
-  assert.match(lines[4], /^3 more missed posts, not shown; brainlink_read\(.*forYou: true.*\) has them\.$/);
-  // The footer carries the server's label, not the local one.
-  assert.match(text, /You are minted-1\. .*session: 'minted-1'/);
+test('board: the label is 0.3.5\'s for a state with no label, a corrupt state and a fresh session id', () => {
+  const run = (state, id) => {
+    const e = env();
+    const log = join(e.root, 'log');
+    if (state !== null) {
+      mkdirSync(e.data, { recursive: true });
+      writeFileSync(join(e.data, `board-${id}-acme.json`), state);
+    }
+    e.run('board.mjs start', { session_id: id, cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'boardempty', STUB_LOG: log });
+    const label = boardCalls(log)[0].args.session;
+    assert.equal(JSON.parse(readFileSync(join(e.data, `board-${id}-acme.json`), 'utf8')).session, label);
+    return label;
+  };
+  assert.match(run(JSON.stringify({ since: null, posts: [] }), 'abcdef123456'), /^[^/]+\/abcdef12$/);
+  assert.match(run('{not json', 'abcdef123456'), /^[^/]+\/abcdef12$/);
+  assert.match(run(null, 'fedcba987654'), /^[^/]+\/fedcba98$/);
 });
 
-test('board start: no resumed gives the notice it always gave', () => {
+test('board start: only claims expired after 24 hours away are told; restored and missed are not', () => {
+  const run = (resumed) => {
+    const e = env();
+    stubBoard(e, viewWith(resumed));
+    return ctx(e.run('board.mjs start', { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme' }).out);
+  };
+  const text = run({ restored: [{ key: 'issue#762' }], expired: ['issue#700', { key: 'file:a' }], missed: { total: 5, posts: [post(1, 'stale post')] } });
+  assert.equal(text.split('\n')[1], 'Claims expired after 24 hours away: "issue#700", "file:a".');
+  assert.doesNotMatch(text, /Resumed|missed|stale post|issue#762/);
+  for (const r of [undefined, { restored: [{ key: 'issue#762' }], expired: [], missed: { total: 1, posts: [post(1, 'stale post')] } }]) {
+    const t = run(r);
+    assert.match(t, /^Brainlink board \(acme\): no other active sessions, claims or posts for you\. You are [^ ]+\/abcdef12\. /);
+    assert.doesNotMatch(t, /expired|Resumed|missed/);
+  }
+});
+
+test('board tick: a session revived after a long idle is told its claims expired', () => {
   const e = env();
-  stubBoard(e, quietView);
-  const text = ctx(e.run('board.mjs start', { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme' }).out);
-  assert.match(text, /^Brainlink board \(acme\): no other active sessions, claims or posts for you\. You are [^ ]+\/abcdef12\. /);
-  assert.doesNotMatch(text, /Resumed|missed/);
+  stubBoard(e, viewWith({ expired: ['issue#700'] }));
+  const out = ctx(e.run('board.mjs tick', { session_id: 'abcdef123456', cwd: e.root, tool_name: 'Bash' }, { BRAINLINK_DOMAIN: 'acme' }).out);
+  assert.match(out, /Claims expired after 24 hours away: "issue#700"\./);
 });
