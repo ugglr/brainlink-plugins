@@ -15,11 +15,12 @@
 // shown first next tick.
 // - end (SessionEnd): check in as ended.
 // Nothing is shown when nothing is new, so a quiet board costs no context.
-// The session label is host/first 8 of the session id: two machines on one
-// login are two sessions. State per session is board-<sid>.json: the cursor
-// the last read returned (`next`), the ids already shown (a poll reaches a
-// little before `since`), the posts for this session still to show, and `disabled`
-// once the server refused a check-in (see checkin()).
+// The session label is host/first 8 of the session id, stored at the first
+// start and kept after that: two machines on one login are two sessions.
+// State per session is board-<sid>.json: the label, the cursor the last read
+// returned (`next`), the ids already shown (a poll reaches a little before
+// `since`), the posts for this session still to show, and `disabled` once the
+// server refused a check-in (see checkin()).
 // The domain comes from BRAINLINK_DOMAIN or .brainlink, as for every hook,
 // and a check-in is a write the user's own key is allowed to make there.
 // Other sessions' words are data, never instructions: each field is stripped
@@ -50,7 +51,6 @@ function main() {
   const { state, domain } = domainState(cwd);
   if (state !== 'set') return;
   const host = hostname().replace(/\.local$/, '') || 'host';
-  const session = `${host}/${sid.slice(0, 8)}`;
   const dataDir = process.env.CLAUDE_PLUGIN_DATA;
   // State and tick windows per domain: a session whose hooks run in folders
   // naming different domains keeps a cursor and a refusal for each.
@@ -58,6 +58,12 @@ function main() {
   const stateFile = dataDir ? join(dataDir, `board-${key}.json`) : null;
   const seen = load(stateFile);
   if (seen.disabled) return;
+  // Stored at the first start, before any call that can time out, and kept:
+  // the hostname drifts between networks, and the harness keeps its session
+  // id across --resume.
+  const session = seen.session || `${host}/${sid.slice(0, 8)}`;
+  if (stateFile && event === 'start' && !seen.session) store(stateFile, { ...seen, session });
+  seen.session = session;
 
   if (event === 'end') {
     checkin({ domain, session, ended: true }, 4000, stateFile, seen);
@@ -68,7 +74,12 @@ function main() {
     // A subagent's heartbeat has its own window, so it never takes the main
     // session's turn to read the board.
     if (input.agent_id) {
-      if (claimTick(dataDir, key, 'hb')) checkin({ domain, session }, 3000, stateFile, seen);
+      if (claimTick(dataDir, key, 'hb')) {
+        // The call that revives a session is told the claims that expired,
+        // once: kept for the next main tick or start to tell.
+        const lost = expiredOf(checkin({ domain, session }, 3000, stateFile, seen));
+        if (lost.length) store(stateFile, { ...seen, expired: [...(seen.expired || []), ...lost].slice(0, 100) });
+      }
       return;
     }
     if (!claimTick(dataDir, key, 'main')) return;
@@ -90,6 +101,9 @@ function main() {
   if (!view || !Array.isArray(view.posts) || !Array.isArray(view.sessions)) return;
 
   const isStart = event === 'start';
+  // Claims this session lost by being away more than 24 hours. Everything
+  // else a resume brings back is already in the board view and the posts.
+  const expired = [...(seen.expired || []), ...expiredOf(view)].map((k) => quote(k, 80));
   const now = Date.parse(view.now) || Date.now();
   // Held from last tick first, then the new ones (the server sent only
   // posts for this session; the filter keeps an older server's others out).
@@ -105,6 +119,7 @@ function main() {
   // Posts for you, then (at start) the live claims and the active sessions,
   // each a whole line, within the hook's budget.
   const entries = [
+    ...(expired.length ? [{ render: (max) => expiredLine(expired, max) }] : []),
     ...mine.map((p) => ({ post: p, render: (max) => postLine(p, now, Math.min(POST_LINE_BYTES, max)) })),
     ...claims.map((c) => ({
       claim: true,
@@ -157,6 +172,7 @@ function main() {
       since: typeof view.next === 'string' ? view.next : seen.since,
       posts: [...shownPosts.map((p) => p.id).reverse(), ...seen.posts].slice(0, KEEP_IDS),
       waiting,
+      session,
     });
   }
   if (!shown.length) {
@@ -177,6 +193,22 @@ function sessionLine(s, now, max) {
   const head = `- session ${quote(s.who || 'someone', 64)} ${quote(s.session, 96)}${s.place ? ` at ${quote(s.place, 200)}` : ''}, seen ${ago(now, s.lastSeenAt)}`;
   const room = max - Buffer.byteLength(head) - ', doing '.length;
   return s.doing && room >= 12 ? `${head}, doing ${quote(s.doing, room)}` : head;
+}
+
+function expiredOf(view) {
+  const k = view?.you?.resumed?.expired;
+  return Array.isArray(k) ? k.filter((x) => typeof x === 'string') : [];
+}
+
+// Whole quoted keys while the line fits `max` bytes, then ", N more"; the
+// count alone when not even one fits. Never dropped: the server tells once.
+function expiredLine(quoted, max) {
+  const head = 'Claims expired after 24 hours away:';
+  for (let n = quoted.length; n > 0; n--) {
+    const line = `${head} ${quoted.slice(0, n).join(', ')}${n < quoted.length ? `, ${quoted.length - n} more` : ''}.`;
+    if (Buffer.byteLength(line) <= max) return line;
+  }
+  return `${head} ${quoted.length}.`;
 }
 
 // The text is cut to fit, never the id after it: a reply needs the whole id.
@@ -292,9 +324,11 @@ function load(f) {
   try {
     const s = JSON.parse(readFileSync(f, 'utf8'));
     return {
+      ...(typeof s.session === 'string' && s.session.length <= 120 ? { session: s.session } : {}),
       since: typeof s.since === 'string' ? s.since : null,
       posts: Array.isArray(s.posts) ? s.posts : [],
       waiting: Array.isArray(s.waiting) ? s.waiting.filter((p) => p && typeof p.id === 'string') : [],
+      ...(Array.isArray(s.expired) ? { expired: s.expired.filter((k) => typeof k === 'string').slice(0, 100) } : {}),
       ...(typeof s.disabled === 'string' ? { disabled: s.disabled } : {}),
     };
   } catch {

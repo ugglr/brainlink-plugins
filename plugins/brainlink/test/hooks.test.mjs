@@ -1,5 +1,5 @@
 // Run: node --test test/hooks.test.mjs
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, symlinkSync, mkdtempSync, writeFileSync, chmodSync, mkdirSync, rmSync, existsSync, statSync, utimesSync, readdirSync } from 'node:fs';
@@ -64,8 +64,12 @@ if (a[0] === 'search') {
 }
 `;
 
+const made = [];
+after(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
+
 function env({ stub = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'bl-hooks-'));
+  made.push(root);
   const bin = join(root, 'bin');
   mkdirSync(bin);
   if (stub) {
@@ -124,6 +128,7 @@ test('SessionStart: a stale CLI build is said in the hook\'s own words; no stder
 
 test('staleWarning: the rebuild command only for a checkout that resolves and has a plain path', () => {
   const root = mkdtempSync(join(tmpdir(), 'bl-stale-'));
+  made.push(root);
   const cli = (name) => {
     mkdirSync(join(root, name, 'dist'), { recursive: true });
     mkdirSync(join(root, name, 'src'));
@@ -1063,7 +1068,10 @@ test('board: a refusal (read-only key, reader role, not a member) turns the boar
   // Any other failure (server down, timeout) leaves the board on.
   const down = env();
   down.run('board.mjs start', input, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'fail' });
-  assert.equal(existsSync(join(down.data, 'board-abcdef123456-acme.json')), false);
+  // The label is stored before the call, so a start that timed out keeps it.
+  const kept = JSON.parse(readFileSync(join(down.data, 'board-abcdef123456-acme.json'), 'utf8'));
+  assert.match(kept.session, /^[^/]+\/abcdef12$/);
+  assert.equal(kept.disabled, undefined);
 });
 
 test('board end: checks the session in as ended', () => {
@@ -1295,6 +1303,90 @@ test('board start: lists live claims and how to claim; a tick does not repeat th
   const start = ctx(e.run('board.mjs start', input, { BRAINLINK_DOMAIN: 'acme' }).out);
   assert.match(start, /^- claim "issue#720" by "Carl" "mac-a\/1", 2m ago$/m);
   assert.match(start, /tool 'board_claim' with \{ domain, session, key, doing\? \}; refused while someone holds it; released when this session ends\./);
+  nextWindow(e);
+  assert.equal(e.run('board.mjs tick', input, { BRAINLINK_DOMAIN: 'acme' }).out, '');
+});
+
+test('board: the label is fixed at the first start, whatever the hostname is later', () => {
+  const e = env();
+  const log = join(e.root, 'log');
+  const pre = join(e.root, 'host.mjs');
+  writeFileSync(pre, `import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module'; os.hostname = () => process.env.FAKE_HOST; syncBuiltinESMExports();`);
+  const run = (script, host) => e.run(script, { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'boardempty', STUB_LOG: log, FAKE_HOST: host, NODE_OPTIONS: `--import ${pre}` });
+  run('board.mjs start', 'home-wifi');
+  nextWindow(e);
+  run('board.mjs tick', 'office');
+  run('board.mjs end', 'cafe');
+  assert.deepEqual([...new Set(boardCalls(log).map((c) => c.args.session))], ['home-wifi/abcdef12']);
+});
+
+const quietView = { now: '2026-12-04T12:00:00.000Z', next: '2026-12-04T12:00:00.000Z', sessions: [], posts: [] };
+const viewWith = (resumed) => ({ ...quietView, you: { session: 'x/abcdef12', resumed } });
+
+test('board: the label is 0.3.5\'s for a state with no label, a corrupt state and a fresh session id', () => {
+  const run = (state, id) => {
+    const e = env();
+    const log = join(e.root, 'log');
+    if (state !== null) {
+      mkdirSync(e.data, { recursive: true });
+      writeFileSync(join(e.data, `board-${id}-acme.json`), state);
+    }
+    e.run('board.mjs start', { session_id: id, cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'boardempty', STUB_LOG: log });
+    const label = boardCalls(log)[0].args.session;
+    assert.equal(JSON.parse(readFileSync(join(e.data, `board-${id}-acme.json`), 'utf8')).session, label);
+    return label;
+  };
+  assert.match(run(JSON.stringify({ since: null, posts: [] }), 'abcdef123456'), /^[^/]+\/abcdef12$/);
+  assert.match(run('{not json', 'abcdef123456'), /^[^/]+\/abcdef12$/);
+  assert.match(run(null, 'fedcba987654'), /^[^/]+\/fedcba98$/);
+});
+
+test('board start: only claims expired after 24 hours away are told; restored and missed are not', () => {
+  const run = (resumed) => {
+    const e = env();
+    stubBoard(e, viewWith(resumed));
+    return ctx(e.run('board.mjs start', { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme' }).out);
+  };
+  const text = run({ restored: [{ key: 'issue#762' }], expired: ['issue#700', 'file:a'], missed: { total: 5, posts: [post(1, 'stale post')] } });
+  assert.equal(text.split('\n')[1], 'Claims expired after 24 hours away: "issue#700", "file:a".');
+  assert.doesNotMatch(text, /Resumed|missed|stale post|issue#762/);
+  for (const r of [undefined, { restored: [{ key: 'issue#762' }], expired: [], missed: { total: 1, posts: [post(1, 'stale post')] } }]) {
+    const t = run(r);
+    assert.match(t, /^Brainlink board \(acme\): no other active sessions, claims or posts for you\. You are [^ ]+\/abcdef12\. /);
+    assert.doesNotMatch(t, /expired|Resumed|missed/);
+  }
+});
+
+test('board tick: a session revived after a long idle is told its claims expired', () => {
+  const e = env();
+  stubBoard(e, viewWith({ expired: ['issue#700'] }));
+  const out = ctx(e.run('board.mjs tick', { session_id: 'abcdef123456', cwd: e.root, tool_name: 'Bash' }, { BRAINLINK_DOMAIN: 'acme' }).out);
+  assert.match(out, /Claims expired after 24 hours away: "issue#700"\./);
+});
+
+test('board start: a long expired list ends whole, with the count, within the budget', () => {
+  const lines = (keys) => {
+    const e = env();
+    stubBoard(e, viewWith({ expired: keys }));
+    const text = ctx(e.run('board.mjs start', { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme' }).out);
+    assert.ok(Buffer.byteLength(text) <= 2048);
+    return text.split('\n').filter((l) => l.startsWith('Claims expired'));
+  };
+  const ascii = lines(Array.from({ length: 30 }, (_, i) => `file:${i}-${'x'.repeat(100)}`));
+  assert.equal(ascii.length, 1);
+  assert.match(ascii[0], /^Claims expired after 24 hours away: ("[^"]*", )*"[^"]*", \d+ more\.$/);
+  const wide = lines(Array.from({ length: 40 }, (_, i) => `file:${i}-${'\u00e5'.repeat(30)}`));
+  assert.equal(wide.length, 1);
+  assert.match(wide[0], /^Claims expired after 24 hours away: (("[^"]*", )*"[^"]*", \d+ more|\d+)\.$/);
+});
+
+test('board: claims expired on a subagent heartbeat are told once, at the next main tick', () => {
+  const e = env();
+  stubBoard(e, viewWith({ expired: ['issue#700'] }));
+  const input = { session_id: 'abcdef123456', cwd: e.root, tool_name: 'Bash' };
+  assert.equal(e.run('board.mjs tick', { ...input, agent_id: 'a1' }, { BRAINLINK_DOMAIN: 'acme' }).out, '');
+  stubBoard(e, viewWith(undefined));
+  assert.match(ctx(e.run('board.mjs tick', input, { BRAINLINK_DOMAIN: 'acme' }).out), /Claims expired after 24 hours away: "issue#700"\./);
   nextWindow(e);
   assert.equal(e.run('board.mjs tick', input, { BRAINLINK_DOMAIN: 'acme' }).out, '');
 });
