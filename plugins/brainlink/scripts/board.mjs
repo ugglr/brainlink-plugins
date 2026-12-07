@@ -13,7 +13,7 @@
 // sessions, their chatter in every context every tick costs more than it
 // gives. A post for this session cut by the budget is kept in the state and
 // shown first next tick.
-// - end (SessionEnd): check in as ended.
+// - end (SessionEnd): check in as ended, in the background.
 // Nothing is shown when nothing is new, so a quiet board costs no context.
 // The session label is host/first 8 of the session id, stored at the first
 // start and kept after that: two machines on one login are two sessions.
@@ -29,7 +29,7 @@
 import { hostname } from 'node:os';
 import { basename, dirname, join, isAbsolute } from 'node:path';
 import { readFileSync, writeFileSync, mkdirSync, openSync, closeSync, lstatSync, existsSync, rmSync } from 'node:fs';
-import { readInput, runBrainlink, emit, domainState, failOpen, CAP_BYTES } from './lib.mjs';
+import { readInput, runBrainlink, startBrainlink, emit, domainState, failOpen, CAP_BYTES } from './lib.mjs';
 
 const TICK_MS = 2 * 60_000;
 const LINE_BYTES = 440;
@@ -66,7 +66,8 @@ function main() {
   seen.session = session;
 
   if (event === 'end') {
-    checkin({ domain, session, ended: true }, 4000, stateFile, seen);
+    // Claude Code gives each SessionEnd hook 1.5 s whatever hooks.json says (#842).
+    startBrainlink(['brainlink_write', JSON.stringify({ tool: 'board_checkin', args: { domain, session, ended: true } })]);
     return;
   }
   if (event === 'tick') {
