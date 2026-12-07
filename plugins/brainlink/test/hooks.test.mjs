@@ -347,6 +347,25 @@ const subagentRules = (rules) => {
   return ctx(e.run('subagent-start.mjs', { session_id: 's1', agent_type: 'x' }).out);
 };
 
+test("SubagentStart: the subagent passes its parent session's label as agent, so the parent's live note is its own (#872)", () => {
+  const e = env();
+  mkdirSync(e.data, { recursive: true });
+  writeFileSync(join(e.data, 'rules-abcdef123456.json'), JSON.stringify({ domain: 'acme', workingDomain: { rules: [] }, you: { rules: [] } }));
+  const run = () => ctx(e.run('subagent-start.mjs', { session_id: 'abcdef123456', agent_type: 'x' }, onHost(e, 'mac')).out);
+  const ask = (label) => ` Your parent session is '${label}': pass that as agent on get_started, update_project_state and saves tagged handoff.`;
+  // No board state yet: the label the parent's SessionStart passed.
+  assert.ok(run().includes(ask('mac/abcdef12')), run());
+  // The label the board stored at the parent's first start wins.
+  writeFileSync(join(e.data, 'board-abcdef123456-acme.json'), JSON.stringify({ session: 'studio/abcdef12' }));
+  assert.ok(run().includes(ask('studio/abcdef12')));
+  // Rules over the hook limit: the cut note's get_started call carries it too.
+  const many = Array.from({ length: 120 }, (_, i) => ({ slug: `r${i}`, content: `rule ${i} `.repeat(12) }));
+  writeFileSync(join(e.data, 'rules-abcdef123456.json'), JSON.stringify({ domain: 'acme', workingDomain: { rules: many }, you: { rules: [] } }));
+  const cut = run().split('\n').at(-1);
+  assert.match(cut, /left out/);
+  assert.ok(cut.includes("get_started({ domain: 'acme', agent: 'studio/abcdef12' })"), cut);
+});
+
 test('SubagentStart: each rule is one `- ` line, no slug, basis kept', () => {
   const text = subagentRules({
     dom: [{ slug: 'dom-a', content: 'domain rule', basis: 'inferred' }],
