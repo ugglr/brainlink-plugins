@@ -56,7 +56,7 @@ No schema change: tag a memory `when:Bash` and it is shown before every `Bash` c
 
 Hook contract: [hooks reference](https://code.claude.com/docs/en/hooks) (`hookSpecificOutput.additionalContext`), [plugin hooks and `CLAUDE_PLUGIN_DATA`](https://code.claude.com/docs/en/plugins-reference). Tests: `node --test test/hooks.test.mjs` from the plugin folder (stub `brainlink` on PATH).
 
-Prefer a key instead of OAuth? Skip the plugin's server and use the raw command from Brainlink's Connect page (`claude mcp add --transport http ... --header 'Authorization: Bearer YOUR_KEY'`).
+Prefer a key instead of OAuth? Drop the plugin's server as above, make a key in Brainlink's Settings, and add it yourself: `claude mcp add --scope user --transport http brainlink https://brainlink-synapse-z5zix.ondigitalocean.app/mcp --header 'Authorization: Bearer YOUR_KEY'`.
 
 License: MIT.
 
