@@ -152,11 +152,14 @@ const NEXT = [
   'workingDomain.alsoLeftOff',
 ];
 
+// get_started as the agent should call it: with this session's label, if any.
+export const getStartedCall = (domain, agent) => `get_started({ domain: '${domain}'${agent ? `, agent: '${agent}'` : ''} })`;
+
 // Names beyond NAMES_MAX bytes are replaced by a count, so the note stays small
 // enough for any hook to carry.
 const NAMES_MAX = 400;
-const cutNote = (domain, rules, names) => {
-  const call = `get_started({ domain: '${domain}' }) (no Brainlink tools: run \`brainlink get_started --domain ${domain}\`)`;
+const cutNote = (domain, rules, names, agent) => {
+  const call = `${getStartedCall(domain, agent)} (no Brainlink tools: run \`brainlink get_started --domain ${domain}${agent ? ` --agent ${agent}` : ''}\`)`;
   const list = names.join(', ');
   const named = Buffer.byteLength(list) <= NAMES_MAX;
   const n = names.length;
@@ -209,7 +212,7 @@ const slugsLine = (name, items) =>
     ? `${name} (triggers were cut to fit the hook limit; get_page one before the work its name describes): ${JSON.stringify(items.map((i) => i.slug))}`
     : null;
 
-export function fitView(view, domain, header, max) {
+export function fitView(view, domain, header, max, agent) {
   const sections = new Map();
   const add = (name, value) => META.has(name) || sections.set(name, value);
   for (const [k, v] of Object.entries(view)) {
@@ -252,10 +255,10 @@ export function fitView(view, domain, header, max) {
   // The note's size depends on what it names, which depends on the room left
   // for it: refit with the room the last note needed until the note fits. It settles
   // because `room` strictly increases and is bounded by the largest note.
-  const size = (r) => Buffer.byteLength(cutNote(domain, r.rulesLeftOut, r.namesLeftOut)) + 1;
+  const size = (r) => Buffer.byteLength(cutNote(domain, r.rulesLeftOut, r.namesLeftOut, agent)) + 1;
   for (let room = size(whole); ; ) {
     const cut = fit(max - room);
-    if (size(cut) <= room) return [...cut.lines, cutNote(domain, cut.rulesLeftOut, cut.namesLeftOut)].join('\n');
+    if (size(cut) <= room) return [...cut.lines, cutNote(domain, cut.rulesLeftOut, cut.namesLeftOut, agent)].join('\n');
     room = size(cut);
   }
 }
@@ -479,18 +482,26 @@ export function failOpen(fn) {
 export const boardKey = (sid, domain) => `${sid}-${domain.replace(/[^\w-]/g, '_').slice(0, 64)}`;
 export const boardFile = (sid, domain) => (process.env.CLAUDE_PLUGIN_DATA ? join(process.env.CLAUDE_PLUGIN_DATA, `board-${boardKey(sid, domain)}.json`) : null);
 export const boardHost = () => hostname().replace(/\.local$/, '') || 'host';
-// A session's board label, which SessionStart also passes to get_started as
-// `agent` (#834): the one its board state stored at the first start, kept
-// after that (the hostname drifts between networks, and the harness keeps its
-// session id across --resume), else host/first 8 of the session id. Null
-// without a usable session id.
-export function boardLabel(sid, domain) {
+// get_started takes an `agent` of at most 80 characters, and a board label
+// is passed as one (#834).
+const LABEL_MAX = 80;
+// A stored board label, kept only while it fits.
+export const keptLabel = (s) => (typeof s === 'string' && s.length <= LABEL_MAX ? s : undefined);
+// A new session's board label: host/first 8 of the session id, the host cut
+// so the label fits.
+export const boardLabel = (sid) => `${boardHost().slice(0, LABEL_MAX - 9)}/${sid.slice(0, 8)}`;
+// The label SessionStart passes as get_started's `agent` (#834): the one
+// board.mjs stored at this session's first start, kept after that (the
+// hostname drifts between networks, and the harness keeps its session id
+// across --resume), else the one it will store. Null without a usable
+// session id.
+export function sessionLabel(sid, domain) {
   if (!sid || !/^[\w-]+$/.test(sid)) return null;
   try {
-    const s = JSON.parse(readFileSync(boardFile(sid, domain), 'utf8')).session;
-    if (typeof s === 'string' && s.length <= 120) return s;
+    const kept = keptLabel(JSON.parse(readFileSync(boardFile(sid, domain), 'utf8')).session);
+    if (kept) return kept;
   } catch {
     /* no state yet, or unreadable: a fresh label */
   }
-  return `${boardHost()}/${sid.slice(0, 8)}`;
+  return boardLabel(sid);
 }

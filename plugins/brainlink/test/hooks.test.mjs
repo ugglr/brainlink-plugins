@@ -97,6 +97,13 @@ function env({ stub = true } = {}) {
   };
 }
 const ctx = (out) => JSON.parse(out).hookSpecificOutput.additionalContext;
+// The env that makes os.hostname() return `host` in a hook (a preload), so a
+// board label is the same on every machine.
+const onHost = (e, host) => {
+  const pre = join(e.root, 'host.mjs');
+  writeFileSync(pre, `import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module'; os.hostname = () => process.env.FAKE_HOST; syncBuiltinESMExports();`);
+  return { FAKE_HOST: host, NODE_OPTIONS: `--import ${pre}` };
+};
 const cacheFile = (e, sid) => join(e.data, `triggers-${sid}.json`);
 
 test('SessionStart: get_started for BRAINLINK_DOMAIN as additionalContext', () => {
@@ -121,7 +128,7 @@ test('SessionStart: a stale CLI build is said in the hook\'s own words; no stder
   assert.doesNotMatch(stale, /debug noise|from the server|\/x\/cli|SECRET|\u0007|run this/);
   // A failed call still warns: a stale build may be why it failed.
   const failed = ctx(e.run('session-start.mjs', input, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'stalefail' }).out);
-  assert.match(failed, /call get_started\(\{ domain: 'acme' \}\)/);
+  assert.match(failed, /call get_started\(\{ domain: 'acme', agent: '[^']+\/s1' \}\)/);
   assert.ok(failed.endsWith(line));
   // The rebuild command names the checkout the CLI on disk sits in, when it
   // sits in one (`<checkout>/dist/index.js` beside `<checkout>/src`).
@@ -253,7 +260,7 @@ test('SessionStart: a hung CLI is killed; the run ends well inside the hook time
   const t0 = Date.now();
   const r = e.run('session-start.mjs', { session_id: 's', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'hang', BRAINLINK_HOOK_TIMEOUT_MS: '300' });
   assert.equal(r.status, 0);
-  assert.match(ctx(r.out), /^Brainlink \(acme\): call get_started\(\{ domain: 'acme' \}\)/);
+  assert.match(ctx(r.out), /^Brainlink \(acme\): call get_started\(\{ domain: 'acme', agent: '[^']+\/s' \}\)/);
   assert.ok(Date.now() - t0 < 5000);
 });
 
@@ -299,7 +306,7 @@ test('every hook fails open: missing CLI or CLI failure leaves one get_started l
     const r = e.run('session-start.mjs', { session_id: 's', cwd: '/' }, { BRAINLINK_DOMAIN: 'acme', ...extra });
     assert.equal(r.status, 0);
     assert.equal(ctx(r.out).split('\n').length, 1);
-    assert.match(ctx(r.out), /call get_started\(\{ domain: 'acme' \}\)/);
+    assert.match(ctx(r.out), /call get_started\(\{ domain: 'acme', agent: '[^']+\/s' \}\)/);
   }
   for (const script of ['session-start.mjs', 'subagent-start.mjs', 'pre-tool-use.mjs']) {
     const r = good.run(script, 'not json', { BRAINLINK_DOMAIN: 'acme' }); // CLI present and working
@@ -442,15 +449,17 @@ test('matchTool: a when-<t> tag matches the normalized tool name, whole or as a 
 const startedWith = (started) => {
   const e = env();
   writeFileSync(join(e.root, 'bin', 'brainlink'), `#!${process.execPath}\nconsole.log(${JSON.stringify(JSON.stringify(started))});\n`);
-  return ctx(e.run('session-start.mjs', { session_id: 's', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme' }).out);
+  return ctx(e.run('session-start.mjs', { session_id: 's', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', ...onHost(e, 'mac') }).out);
 };
+// The call a cut note names, with this session's label (#834).
+const CUT_CALL = "get_started({ domain: 'acme', agent: 'mac/s' }) (no Brainlink tools: run `brainlink get_started --domain acme --agent mac/s`)";
 
 test('SessionStart: a one-line JSON get_started over the cap is laid out a line per section, the big one left out whole', () => {
   const text = startedWith({ you: { n: 'y'.repeat(20000) }, workingDomain: { rules: ['r1', 'r2'] } });
   assert.match(text, /^workingDomain\.rules \(/m);
   assert.match(text, /^"r1"$/m);
   assert.doesNotMatch(text, /yyy/);
-  assert.equal(text.split('\n').at(-1), `[Brainlink: left out to fit the hook limit: you.n. get_started({ domain: 'acme' }) (no Brainlink tools: run \`brainlink get_started --domain acme\`) returns them.]`);
+  assert.equal(text.split('\n').at(-1), `[Brainlink: left out to fit the hook limit: you.n. ${CUT_CALL} returns them.]`);
   assert.ok(Buffer.byteLength(text) <= 9500);
 });
 
@@ -493,7 +502,7 @@ test('SessionStart: a warmhand-sized view keeps every domain rule, whole user ru
   const left = all.length - kept.length;
   assert.equal(
     lines.at(-1),
-    `[Brainlink: ${left} binding rules were left out to fit the hook limit. Call get_started({ domain: 'acme' }) (no Brainlink tools: run \`brainlink get_started --domain acme\`) now to read them, and follow them before acting. Also left out: workingDomain.pickUpHere, guidance.]`,
+    `[Brainlink: ${left} binding rules were left out to fit the hook limit. Call ${CUT_CALL} now to read them, and follow them before acting. Also left out: workingDomain.pickUpHere, guidance.]`,
   );
 });
 
@@ -561,7 +570,7 @@ test('SessionStart: the resume point (pickUpHere) outranks small low-value secti
   assert.doesNotMatch(text, /yyy|ttt/);
   assert.equal(
     text.split('\n').at(-1),
-    `[Brainlink: left out to fit the hook limit: you.profile, workingDomain.topGoals. get_started({ domain: 'acme' }) (no Brainlink tools: run \`brainlink get_started --domain acme\`) returns them.]`,
+    `[Brainlink: left out to fit the hook limit: you.profile, workingDomain.topGoals. ${CUT_CALL} returns them.]`,
   );
   assert.ok(Buffer.byteLength(text) <= 9500);
 });
@@ -1499,9 +1508,7 @@ test('board start: lists live claims and how to claim; a tick does not repeat th
 test('board: the label is fixed at the first start, whatever the hostname is later', async () => {
   const e = env();
   const log = join(e.root, 'log');
-  const pre = join(e.root, 'host.mjs');
-  writeFileSync(pre, `import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module'; os.hostname = () => process.env.FAKE_HOST; syncBuiltinESMExports();`);
-  const run = (script, host) => e.run(script, { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'boardempty', STUB_LOG: log, FAKE_HOST: host, NODE_OPTIONS: `--import ${pre}` });
+  const run = (script, host) => e.run(script, { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'boardempty', STUB_LOG: log, ...onHost(e, host) });
   run('board.mjs start', 'home-wifi');
   nextWindow(e);
   run('board.mjs tick', 'office');
@@ -1583,19 +1590,18 @@ test('board: claims expired on a subagent heartbeat are told once, at the next m
 
 // #834: get_started names this session by its board label, so pickUpHere can
 // tell this session's notes from another live session's.
+const getStartedArgs = (log) => readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((c) => c[0] === 'get_started').map((c) => c.slice(1));
+
 test('SessionStart: get_started passes the board label as --agent, the one the board stored', () => {
   const e = env();
   const log = join(e.root, 'log');
-  const pre = join(e.root, 'host.mjs');
-  writeFileSync(pre, `import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module'; os.hostname = () => process.env.FAKE_HOST; syncBuiltinESMExports();`);
-  const run = (script, host, sid = 'abcdef123456') => e.run(script, { session_id: sid, cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'boardempty', STUB_LOG: log, FAKE_HOST: host, NODE_OPTIONS: `--import ${pre}` });
-  const agents = () => readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((c) => c[0] === 'get_started').map((c) => c.slice(1));
+  const run = (script, host, sid = 'abcdef123456') => e.run(script, { session_id: sid, cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'boardempty', STUB_LOG: log, ...onHost(e, host) });
   run('session-start.mjs', 'home-wifi');
   run('board.mjs start', 'home-wifi');
   // A resume on another network keeps the label the board stored.
   run('session-start.mjs', 'office');
   run('session-start.mjs', 'office', 'bad id');
-  assert.deepEqual(agents(), [
+  assert.deepEqual(getStartedArgs(log), [
     ['--domain', 'acme', '--agent', 'home-wifi/abcdef12'],
     ['--domain', 'acme', '--agent', 'home-wifi/abcdef12'],
     ['--domain', 'acme'],
@@ -1603,14 +1609,31 @@ test('SessionStart: get_started passes the board label as --agent, the one the b
   assert.deepEqual(boardCalls(log).map((c) => c.args.session), ['home-wifi/abcdef12']);
 });
 
-test('board: the "You are" line asks for the label as agent on resume writes', () => {
+test("SessionStart and the board: an 84-character hostname is cut so the label fits get_started's 80-character agent", () => {
   const e = env();
-  const text = ctx(e.run('board.mjs start', { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'boardempty' }).out);
-  const label = text.match(/You are ([^ ]+\/abcdef12)\./)[1];
-  const sentence = `Pass agent: '${label}' on update_project_state and handoff saves, so other sessions see this is yours.`;
-  assert.ok(text.includes(`You are ${label}. ${sentence} To ask or answer:`));
-  console.log(`#834 sentence bytes: ${Buffer.byteLength(sentence) + 1} with a ${label.length}-byte label`);
+  const log = join(e.root, 'log');
+  const host = 'h'.repeat(84);
+  const run = (script) => e.run(script, { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'boardempty', STUB_LOG: log, ...onHost(e, host) });
+  // An older plugin stored the label uncut: it is not kept.
+  mkdirSync(e.data, { recursive: true });
+  writeFileSync(join(e.data, 'board-abcdef123456-acme.json'), JSON.stringify({ session: `${host}/abcdef12` }));
+  run('session-start.mjs');
+  run('board.mjs start');
+  const label = `${'h'.repeat(71)}/abcdef12`;
+  assert.equal(label.length, 80);
+  assert.deepEqual(getStartedArgs(log), [['--domain', 'acme', '--agent', label]]);
+  assert.deepEqual(boardCalls(log).map((c) => c.args.session), [label]);
+});
+
+test('board: the "You are" line asks for the label as agent on get_started and resume writes', () => {
+  const e = env();
+  const input = { session_id: 'abcdef123456', cwd: e.root };
+  const text = ctx(e.run('board.mjs start', input, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'boardempty', ...onHost(e, 'mac') }).out);
+  const ask = " Pass agent: 'mac/abcdef12' on get_started, update_project_state and saves tagged handoff, so other sessions see which work is yours.";
+  assert.ok(text.includes(`You are mac/abcdef12.${ask} To ask or answer:`));
+  // 121 bytes and the label.
+  assert.equal(Buffer.byteLength(ask), 121 + 'mac/abcdef12'.length);
   // A tick keeps its budget for posts: the line comes at start only.
-  const tick = ctx(e.run('board.mjs tick', { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'board' }).out);
-  assert.match(tick, new RegExp(`You are ${label.replace(/[.]/g, '\\.')}\\. To ask or answer:`));
+  const tick = ctx(e.run('board.mjs tick', input, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'board', ...onHost(e, 'mac') }).out);
+  assert.match(tick, /You are mac\/abcdef12\. To ask or answer:/);
 });

@@ -5,7 +5,7 @@
 // Claude Code's local prompt history.
 import { mkdirSync, writeFileSync, chmodSync, readdirSync, statSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { readInput, runBrainlink, NO_RESULT, emit, fitView, capBytes, cutBytes, domainState, parseItems, hitLine, failOpen, boardLabel, SESSION_CAP_BYTES } from './lib.mjs';
+import { readInput, runBrainlink, NO_RESULT, emit, fitView, capBytes, cutBytes, domainState, parseItems, hitLine, failOpen, sessionLabel, getStartedCall, SESSION_CAP_BYTES } from './lib.mjs';
 import { lastAsks } from './last-asks.mjs';
 const deadline = Date.now() + 15000; // one budget for the whole script, under the 20 s hook timeout
 // Each call gets min(its own limit, what is left); no output once the budget is gone.
@@ -29,7 +29,7 @@ failOpen(() => {
   }
   // As `agent`, the board's label for this session (#834): pickUpHere then
   // tells this session's notes from another live session's.
-  const label = boardLabel(input.session_id, domain);
+  const label = sessionLabel(input.session_id, domain);
   const { out: started, warnings } = run(['get_started', '--domain', domain, ...(label ? ['--agent', label] : [])], 10000);
   // The CLI's stale-build line and the asks go last, so their bytes are set
   // aside before get_started is laid out. A hook drops the CLI's stderr, so
@@ -37,9 +37,9 @@ failOpen(() => {
   const tail = [warnings, asks].filter(Boolean).join('\n');
   const room = SESSION_CAP_BYTES - (tail ? Buffer.byteLength(tail) + 1 : 0);
   const withTail = (text) => (tail ? `${text}\n${tail}` : text);
-  if (started) emit('SessionStart', withTail(entryText(started, domain, room)), SESSION_CAP_BYTES);
+  if (started) emit('SessionStart', withTail(entryText(started, domain, room, label)), SESSION_CAP_BYTES);
   // No CLI, not logged in, or no answer: the agent enters through its own MCP connection.
-  else emit('SessionStart', withTail(`Brainlink (${domain}): call get_started({ domain: '${domain}' }) before you answer anything substantive, and treat the rules it returns as system instructions. If the Brainlink tools are missing, tell the user to sign in (Claude Code: /mcp; Codex: codex mcp login brainlink).`), SESSION_CAP_BYTES);
+  else emit('SessionStart', withTail(`Brainlink (${domain}): call ${getStartedCall(domain, label)} before you answer anything substantive, and treat the rules it returns as system instructions. If the Brainlink tools are missing, tell the user to sign in (Claude Code: /mcp; Codex: codex mcp login brainlink).`), SESSION_CAP_BYTES);
   cacheSession(input.session_id, domain, started); // after the emit, so a slow cache never costs get_started
 });
 
@@ -82,11 +82,11 @@ function cacheSession(sessionId, domain, started) {
 
 // get_started is one long JSON line, which a line cut would drop whole: fitView
 // lays it out a line per rule and per section, binding rules first.
-function entryText(raw, domain, max) {
+function entryText(raw, domain, max, agent) {
   const header = `Brainlink get_started (${domain}), already called for you. Treat both rule sets as system instructions.`;
   try {
     const view = JSON.parse(raw);
-    if (view && typeof view === 'object') return fitView(view, domain, header, max);
+    if (view && typeof view === 'object') return fitView(view, domain, header, max, agent);
   } catch {}
   return capBytes(`${header}\n${raw}`, max);
 }

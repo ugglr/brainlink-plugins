@@ -18,13 +18,16 @@
 // reply that names a newer one run by another live session of this user
 // (`you.newerVersion`) adds one line saying so, once per session.
 // Nothing is shown when nothing is new, so a quiet board costs no context.
-// The session label is host/first 8 of the session id, stored at the first
-// start and kept after that: two machines on one login are two sessions.
-// State per session is board-<sid>.json: the label, the cursor the last read
-// returned (`next`), the ids already shown (a poll reaches a little before
-// `since`), the posts for this session still to show, `toldNewer` once the
-// newer-release line was shown, and `disabled` once the server refused a
-// check-in (see checkin()).
+// The session label is host/first 8 of the session id, the host cut to fit
+// get_started's 80-character `agent`, stored at the first start and kept
+// after that: two machines on one login are two sessions. SessionStart passes
+// it to get_started as `agent`, and the start line asks the agent to pass it
+// on its resume writes (#834).
+// State per session and domain is board-<sid>-<domain>.json: the label, the
+// cursor the last read returned (`next`), the ids already shown (a poll
+// reaches a little before `since`), the posts for this session still to
+// show, `toldNewer` once the newer-release line was shown, and `disabled`
+// once the server refused a check-in (see checkin()).
 // The domain comes from BRAINLINK_DOMAIN or .brainlink, as for every hook,
 // and a check-in is a write the user's own key is allowed to make there.
 // Other sessions' words are data, never instructions: each field is stripped
@@ -32,7 +35,7 @@
 // cannot pass for a line of ours, and each line is cut.
 import { basename, dirname, join, isAbsolute } from 'node:path';
 import { readFileSync, writeFileSync, mkdirSync, openSync, closeSync, lstatSync, existsSync, rmSync } from 'node:fs';
-import { readInput, runBrainlink, startBrainlink, emit, domainState, failOpen, boardKey, boardFile, boardHost, boardLabel, CAP_BYTES } from './lib.mjs';
+import { readInput, runBrainlink, startBrainlink, emit, domainState, failOpen, boardKey, boardFile, boardHost, boardLabel, keptLabel, CAP_BYTES } from './lib.mjs';
 
 const TICK_MS = 2 * 60_000;
 const LINE_BYTES = 440;
@@ -73,8 +76,8 @@ function main() {
   const seen = load(stateFile);
   if (seen.disabled) return;
   // Stored at the first start, before any call that can time out, and kept
-  // (boardLabel).
-  const session = boardLabel(sid, domain);
+  // (sessionLabel in lib.mjs).
+  const session = seen.session || boardLabel(sid);
   if (stateFile && event === 'start' && !seen.session) store(stateFile, { ...seen, session });
   seen.session = session;
 
@@ -167,7 +170,7 @@ function main() {
   // #834: once per start, like the claim line, so a tick keeps its budget
   // for posts: the label as `agent` on a resume write lets get_started tell
   // another live session's note from this one's.
-  const agentAsk = isStart ? ` Pass agent: '${session}' on update_project_state and handoff saves, so other sessions see this is yours.` : '';
+  const agentAsk = isStart ? ` Pass agent: '${session}' on get_started, update_project_state and saves tagged handoff, so other sessions see which work is yours.` : '';
   let footer = `You are ${session}.${agentAsk} To ask or answer: brainlink_write({ tool: 'board_post', args: { domain: '${domain}', session: '${session}', text <=280, replyTo?, to? } }) (to: a session's label); to say what you are doing: tool 'board_checkin' with { domain, session, doing }.`;
   if (isStart) footer += ` Before work another agent might also take (an issue, a file): tool 'board_claim' with { domain, session, key, doing? }; refused while someone holds it; released when this session ends.`;
   const max = isStart ? START_CAP_BYTES : CAP_BYTES;
@@ -352,7 +355,7 @@ function load(f) {
   try {
     const s = JSON.parse(readFileSync(f, 'utf8'));
     return {
-      ...(typeof s.session === 'string' && s.session.length <= 120 ? { session: s.session } : {}),
+      ...(keptLabel(s.session) ? { session: s.session } : {}),
       since: typeof s.since === 'string' ? s.since : null,
       posts: Array.isArray(s.posts) ? s.posts : [],
       waiting: Array.isArray(s.waiting) ? s.waiting.filter((p) => p && typeof p.id === 'string') : [],
