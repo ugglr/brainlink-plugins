@@ -336,9 +336,14 @@ export function matchTool(pattern, tool) {
 // only in command position: the start of any line, or after ; & | or an
 // opening paren. A mention mid-line (a quoted string, an echo) is not a
 // command; a heredoc line that starts with one is.
+// Cleanup is not shipped work (#845): a push with --delete or -d, and a
+// merge with --ff-only, are skipped. The lookaheads look only to the end of
+// the same command (the next ; & | or newline), so a real push next to a
+// cleanup push on one line still counts.
 const AT_CMD = '(?:^|[;&|(\\n])\\s*(?:\\w+=\\S*\\s+)*';
+const SAME_CMD = '[^;&|\\n]*';
 const WORK_CMD = new RegExp(
-  `${AT_CMD}(git\\s+(?:-[Cc]\\s+\\S+\\s+)*(commit|push|merge)|gh\\s+(pr\\s+(create|merge)|issue\\s+(create|close)))\\b`,
+  `${AT_CMD}(git\\s+(?:-[Cc]\\s+\\S+\\s+)*(commit|push(?!${SAME_CMD}(?:\\s--delete|\\s-d)\\b)|merge(?!${SAME_CMD}\\s--ff-only\\b))|gh\\s+(pr\\s+(create|merge)|issue\\s+(create|close)))\\b`,
 );
 
 export const isWork = (cmd) => WORK_CMD.test(cmd);

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { matchTool, fitView, staleWarning, SESSION_CAP_BYTES } from '../scripts/lib.mjs';
+import { matchTool, fitView, staleWarning, SESSION_CAP_BYTES, isWork } from '../scripts/lib.mjs';
 
 const scripts = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
 
@@ -626,6 +626,18 @@ test('PostToolUse: a merge right after a nudge is quiet', () => {
   const e = env({ stub: false });
   assert.ok(nudged(postRun(e, bash('git push'))));
   assert.equal(postRun(e, bash('gh pr merge 5')).out, '');
+});
+
+test('isWork: cleanup pushes and ff-only merges are not shipped work (#845)', () => {
+  for (const cmd of ['git push -q origin --delete fix/x', 'git push origin -d fix/x', 'git -C /p push origin --delete fix/x', 'git merge -q --ff-only origin/main']) {
+    assert.equal(isWork(cmd), false, cmd);
+  }
+});
+
+test('isWork: real pushes, merges and PR or issue writes stay shipped work (#845)', () => {
+  for (const cmd of ['git push', 'git push -u origin fix/x', 'git -C /p push', 'git merge feature', 'git commit -m x', 'gh pr merge 26 --merge', 'gh pr create', 'gh issue create', 'gh issue close 5', 'git push origin fix/x && git push origin --delete old']) {
+    assert.equal(isWork(cmd), true, cmd);
+  }
 });
 
 test('PostToolUse: a Brainlink write silences the nudge for 15 minutes, a read does not', () => {
