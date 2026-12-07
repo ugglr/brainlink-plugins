@@ -181,19 +181,25 @@ const META = new Set([
   'includeHint',
 ]);
 
-// A rule as the model follows it: its text, and the mark when the user did not
-// say it. No slug: a session follows its rules in every reply and edits one
-// almost never, and search({ tags: ['always-on'] }) names them when it does.
-// A rule of several lines stays one list item: its later lines are indented,
-// so none can read as the next rule or as a section. Anything that is not a
-// rule with text is shown as it came, never dropped.
-// basis, scope and expiry (#622) ride after the rule, so a one-off reads as one.
+// A rule as the model follows it: its text, then in parentheses the mark when
+// the user did not say it, its scope and its expiry (#622, worded as the
+// server's own rendering), so a one-off reads as one. No slug: a session
+// follows its rules in every reply and edits one almost never, and
+// search({ tags: ['always-on'] }) names them when it does. A rule of several
+// lines stays one list item, note included: its later lines are indented, so
+// none can read as the next rule or as a section. Anything that is not a rule
+// with text is shown as it came, never dropped.
 const ruleNote = (r) =>
-  [r.basis && `basis: ${r.basis}`, r.scope && `scope: ${r.scope}`, r.expiresAt && `until: ${r.expiresAt}`].filter(Boolean).join('; ');
-const ruleLine = (r) =>
-  typeof r?.content === 'string'
-    ? `- ${r.content.replace(/\r\n?|\n/g, '\n  ')}${ruleNote(r) ? ` (${ruleNote(r)})` : ''}`
-    : JSON.stringify(r);
+  [r.basis && `basis: ${r.basis}`, r.scope && `scope: ${r.scope}`, r.expiresAt && `expires ${r.expiresAt}`].filter(Boolean).join('; ');
+const ruleLine = (r) => {
+  if (typeof r?.content !== 'string') return JSON.stringify(r);
+  const note = ruleNote(r);
+  return `- ${(note ? `${r.content} (${note})` : r.content).replace(/\r\n?|\n/g, '\n  ')}`;
+};
+// A rule whose expiry has passed binds nothing (#622); the cache SessionStart
+// wrote can outlive it within a session.
+export const liveRules = (rules, now = Date.now()) =>
+  Array.isArray(rules) ? rules.filter((r) => !(r?.expiresAt && Date.parse(r.expiresAt) <= now)) : rules;
 
 // Checkpoints and skills that do not fit whole keep their slugs: a slug says
 // when to pull its page, at a fraction of the bytes. Null when there are no slugs to keep.

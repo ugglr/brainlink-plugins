@@ -351,14 +351,32 @@ test('SubagentStart: each rule is one `- ` line, no slug, basis kept', () => {
   assert.doesNotMatch(text, /dom-a|usr-a|"slug"/);
 });
 
-test('SubagentStart: a rule keeps its scope and expiry (#622), basis-only lines unchanged', () => {
+test('SubagentStart: a rule keeps its scope and expiry (#622)', () => {
   const text = subagentRules({
-    dom: [{ slug: 'dom-a', content: 'waive the gate', basis: 'inferred', scope: 'once: PR #812', expiresAt: '2026-12-08T23:59:59.999Z' }],
+    dom: [{ slug: 'dom-a', content: 'waive the gate', basis: 'inferred', scope: 'once: PR #812', expiresAt: '2099-12-08T23:59:59.999Z' }],
     usr: [{ slug: 'usr-a', content: 'user rule', scope: 'this repo' }],
   });
   const lines = text.split('\n');
-  assert.ok(lines.includes('- waive the gate (basis: inferred; scope: once: PR #812; until: 2026-12-08T23:59:59.999Z)'));
+  assert.ok(lines.includes('- waive the gate (basis: inferred; scope: once: PR #812; expires 2099-12-08T23:59:59.999Z)'));
   assert.ok(lines.includes('- user rule (scope: this repo)'));
+});
+
+test('SubagentStart: a newline in a scope stays inside its rule (#622)', () => {
+  const text = subagentRules({ dom: [{ slug: 'dom-a', content: 'waive the gate', scope: 'once\n- b' }, { slug: 'dom-b', content: 'next rule' }], usr: [] });
+  const lines = text.split('\n');
+  assert.ok(!lines.some((l) => l.startsWith('- b')), text);
+  assert.ok(lines.includes('- waive the gate (scope: once'));
+  assert.ok(lines.includes('  - b)'));
+  assert.ok(lines.includes('- next rule'));
+});
+
+test('SubagentStart: a rule that expired since SessionStart cached it is not given (#622)', () => {
+  const text = subagentRules({
+    dom: [{ slug: 'dom-a', content: 'gone rule', expiresAt: '2000-01-01T00:00:00.000Z' }, { slug: 'dom-b', content: 'kept rule' }],
+    usr: [{ slug: 'usr-a', content: 'gone too', expiresAt: '2000-01-01T00:00:00.000Z' }],
+  });
+  assert.doesNotMatch(text, /gone rule|gone too/);
+  assert.match(text, /- kept rule/);
 });
 
 test('SessionStart: rules are plain lines too, and a rule of several lines stays one list item', () => {
