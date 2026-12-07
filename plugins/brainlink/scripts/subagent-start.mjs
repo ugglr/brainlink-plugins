@@ -3,7 +3,7 @@
 // call per subagent.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { readInput, emit, fitView, failOpen, liveRules, SESSION_CAP_BYTES } from './lib.mjs';
+import { readInput, emit, fitView, failOpen, liveRules, sessionLabel, SESSION_CAP_BYTES } from './lib.mjs';
 
 failOpen(() => {
   const input = readInput();
@@ -15,6 +15,10 @@ failOpen(() => {
   const { domain, ...rules } = JSON.parse(raw);
   if (rules.workingDomain) rules.workingDomain = { ...rules.workingDomain, rules: liveRules(rules.workingDomain.rules) };
   if (rules.you) rules.you = { ...rules.you, rules: liveRules(rules.you.rules) };
-  const header = `Brainlink (${domain}): binding rules for this subagent; where the two sets conflict, the domain's win. Durable findings (a decision, a measurement, a blocker): save them if you have Brainlink tools, else include them in your report.`;
+  // #872: the parent's label, so get_started reads the parent's live note as
+  // this subagent's own work, not another session's.
+  const label = sessionLabel(input.session_id, domain);
+  const ask = label ? ` Your parent session is '${label}': pass that as agent on get_started, update_project_state and saves tagged handoff.` : '';
+  const header = `Brainlink (${domain}): binding rules for this subagent; where the two sets conflict, the domain's win. Durable findings (a decision, a measurement, a blocker): save them if you have Brainlink tools, else include them in your report.${ask}`;
   emit('SubagentStart', fitView(rules, domain, header, SESSION_CAP_BYTES), SESSION_CAP_BYTES);
 });
