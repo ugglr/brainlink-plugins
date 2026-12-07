@@ -1216,7 +1216,7 @@ test('board: every check-in (start, tick, heartbeat, end) sends the plugin versi
 });
 
 test('board: a newer release on another session is said once per session, never without one (#774)', () => {
-  const line = `Brainlink plugin ${PLUGIN_VERSION} is behind 9.9.9 on another session: run /plugin update, then /reload-plugins.`;
+  const line = `Brainlink plugin ${PLUGIN_VERSION} is behind 9.9.9 on another session: run /plugin update brainlink, then /reload-plugins.`;
   const input = { session_id: 'abcdef123456', cwd: '' };
   const lines = (r) => (r.out ? ctx(r.out).split('\n') : []);
   // Told at start, then not on the next tick.

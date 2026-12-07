@@ -123,7 +123,7 @@ function main() {
   const newer = view.you?.newerVersion;
   const behind =
     !seen.toldNewer && VERSION && typeof newer === 'string' && VERSION_RE.test(newer)
-      ? `Brainlink plugin ${VERSION} is behind ${newer} on another session: run /plugin update, then /reload-plugins.`
+      ? `Brainlink plugin ${VERSION} is behind ${newer} on another session: run /plugin update brainlink, then /reload-plugins.`
       : '';
   // Claims this session lost by being away more than 24 hours. Everything
   // else a resume brings back is already in the board view and the posts.
