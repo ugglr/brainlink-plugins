@@ -358,8 +358,12 @@ test("SubagentStart: the subagent passes its parent session's label as agent, so
   // The label the board stored at the parent's first start wins.
   writeFileSync(join(e.data, 'board-abcdef123456-acme.json'), JSON.stringify({ session: 'studio/abcdef12' }));
   assert.ok(run().includes(ask('studio/abcdef12')));
-  // 109 bytes and the label.
-  assert.equal(Buffer.byteLength(ask('')), 109);
+  // Rules over the hook limit: the cut note's get_started call carries it too.
+  const many = Array.from({ length: 120 }, (_, i) => ({ slug: `r${i}`, content: `rule ${i} `.repeat(12) }));
+  writeFileSync(join(e.data, 'rules-abcdef123456.json'), JSON.stringify({ domain: 'acme', workingDomain: { rules: many }, you: { rules: [] } }));
+  const cut = run().split('\n').at(-1);
+  assert.match(cut, /left out/);
+  assert.ok(cut.includes("get_started({ domain: 'acme', agent: 'studio/abcdef12' })"), cut);
 });
 
 test('SubagentStart: each rule is one `- ` line, no slug, basis kept', () => {
