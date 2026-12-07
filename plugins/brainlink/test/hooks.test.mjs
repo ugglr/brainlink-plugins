@@ -2,7 +2,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, symlinkSync, mkdtempSync, writeFileSync, chmodSync, mkdirSync, rmSync, existsSync, statSync, utimesSync, readdirSync } from 'node:fs';
+import { readFileSync, symlinkSync, mkdtempSync, writeFileSync, chmodSync, mkdirSync, rmSync, existsSync, statSync, utimesSync, readdirSync, cpSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join, dirname } from 'node:path';
@@ -26,7 +26,8 @@ if (a[0] === 'get_started') console.log('rules for ' + arg('--domain'));
 if (a[0] === 'brainlink_write' && mode === 'boardempty') out({ now: '2026-12-04T12:00:00.000Z', next: '2026-12-04T12:00:00.000Z', sessions: [], posts: [], note: 'n' });
 if (a[0] === 'brainlink_write' && mode === 'boardro') { console.error(JSON.stringify({ error: 'read-only key', status: 403, code: 'key_read_only' })); process.exit(1); }
 if (a[0] === 'brainlink_write' && mode === 'board404') { console.error(JSON.stringify({ message: "Context 'acme' not found", statusCode: 404 })); process.exit(1); }
-if (a[0] === 'brainlink_write' && mode === 'board') out({
+if (a[0] === 'brainlink_write' && (mode === 'board' || mode === 'boardnewer')) out({
+  ...(mode === 'boardnewer' ? { you: { session: 'x', newerVersion: '9.9.9' } } : {}),
   now: '2026-12-04T12:00:00.000Z',
   next: '2026-12-04T12:00:00.000Z',
   sessions: [
@@ -1183,6 +1184,64 @@ test('board end: returns at once and checks the session in as ended in the backg
   // No CLI: nothing to start, and nothing said.
   const none = env({ stub: false });
   assert.deepEqual(none.run('board.mjs end', { session_id: 'abcdef123456', cwd: none.root }, { BRAINLINK_DOMAIN: 'acme' }), { status: 0, out: '', err: '' });
+});
+
+const PLUGIN_VERSION = JSON.parse(readFileSync(join(scripts, '..', '.claude-plugin', 'plugin.json'), 'utf8')).version;
+
+test('board: every check-in (start, tick, heartbeat, end) sends the plugin version; an unreadable plugin.json sends none (#774)', async () => {
+  const e = env();
+  const log = join(e.root, 'log');
+  const input = { session_id: 'abcdef123456', cwd: e.root };
+  const opts = { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'board', STUB_LOG: log };
+  e.run('board.mjs start', input, opts);
+  nextWindow(e);
+  e.run('board.mjs tick', input, opts);
+  e.run('board.mjs tick', { ...input, agent_id: 'sub1' }, opts);
+  e.run('board.mjs end', input, opts);
+  assert.ok(await until(() => boardCalls(log).length === 4, 4500), 'the end check-in never ran');
+  const calls = boardCalls(log);
+  assert.ok(calls.at(-1).args.ended);
+  for (const c of calls) assert.equal(c.args.version, PLUGIN_VERSION);
+  // The scripts without their plugin.json: the check-in goes out with no version.
+  const bare = join(e.root, 'bare', 'scripts');
+  cpSync(scripts, bare, { recursive: true });
+  const log2 = join(e.root, 'log2');
+  spawnSync(process.execPath, [join(bare, 'board.mjs'), 'start'], {
+    input: JSON.stringify({ session_id: 'bbbbbb123456', cwd: e.root }),
+    env: { PATH: `${join(e.root, 'bin')}:/usr/bin:/bin`, CLAUDE_PLUGIN_DATA: e.data, BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'board', STUB_LOG: log2 },
+  });
+  const [call] = boardCalls(log2);
+  assert.equal(call.tool, 'board_checkin');
+  assert.ok(!('version' in call.args));
+});
+
+test('board: a newer release on another session is said once per session, never without one (#774)', () => {
+  const line = `Brainlink plugin ${PLUGIN_VERSION} is behind 9.9.9 on another session: run /plugin update, then /reload-plugins.`;
+  const input = { session_id: 'abcdef123456', cwd: '' };
+  const lines = (r) => (r.out ? ctx(r.out).split('\n') : []);
+  // Told at start, then not on the next tick.
+  const e = env();
+  input.cwd = e.root;
+  const newer = { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'boardnewer' };
+  assert.ok(lines(e.run('board.mjs start', input, newer)).includes(line));
+  nextWindow(e);
+  assert.ok(!lines(e.run('board.mjs tick', input, newer)).includes(line));
+  // No newerVersion: never.
+  const quiet = env();
+  input.cwd = quiet.root;
+  const plain = { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'board' };
+  assert.ok(!ctx(quiet.run('board.mjs start', input, plain).out).includes('is behind'));
+  nextWindow(quiet);
+  assert.equal(quiet.run('board.mjs tick', input, plain).out, '');
+  // First seen on a main tick with nothing else new: the line alone, once.
+  nextWindow(quiet);
+  assert.deepEqual(lines(quiet.run('board.mjs tick', input, newer)), [line]);
+  nextWindow(quiet);
+  assert.equal(quiet.run('board.mjs tick', input, newer).out, '');
+  // A subagent's heartbeat says nothing.
+  const sub = env();
+  input.cwd = sub.root;
+  assert.equal(sub.run('board.mjs tick', { ...input, agent_id: 'sub1' }, newer).out, '');
 });
 
 test('PostToolUse: a board post or check-in is not a save, so the nudge still comes', () => {

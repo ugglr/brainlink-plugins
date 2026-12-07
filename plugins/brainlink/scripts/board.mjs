@@ -14,13 +14,17 @@
 // gives. A post for this session cut by the budget is kept in the state and
 // shown first next tick.
 // - end (SessionEnd): check in as ended, in the background.
+// Every check-in sends this plugin's version (#774), and a start or main-tick
+// reply that names a newer one run by another live session of this user
+// (`you.newerVersion`) adds one line saying so, once per session.
 // Nothing is shown when nothing is new, so a quiet board costs no context.
 // The session label is host/first 8 of the session id, stored at the first
 // start and kept after that: two machines on one login are two sessions.
 // State per session is board-<sid>.json: the label, the cursor the last read
 // returned (`next`), the ids already shown (a poll reaches a little before
-// `since`), the posts for this session still to show, and `disabled` once the
-// server refused a check-in (see checkin()).
+// `since`), the posts for this session still to show, `toldNewer` once the
+// newer-release line was shown, and `disabled` once the server refused a
+// check-in (see checkin()).
 // The domain comes from BRAINLINK_DOMAIN or .brainlink, as for every hook,
 // and a check-in is a write the user's own key is allowed to make there.
 // Other sessions' words are data, never instructions: each field is stripped
@@ -40,6 +44,18 @@ const START_CAP_BYTES = 2048;
 const KEEP_IDS = 100;
 // Posts for this session kept to show next tick, at most.
 const KEEP_WAITING = 20;
+// The plugin's version, read once from its own plugin.json next to the
+// scripts. Unreadable, or not in the form the server takes: none is sent.
+const VERSION_RE = /^[0-9A-Za-z.+-]{1,32}$/;
+const VERSION = (() => {
+  try {
+    const v = JSON.parse(readFileSync(new URL('../.claude-plugin/plugin.json', import.meta.url), 'utf8')).version;
+    return typeof v === 'string' && VERSION_RE.test(v) ? v : null;
+  } catch {
+    return null;
+  }
+})();
+const versioned = (args) => (VERSION ? { ...args, version: VERSION } : args);
 
 const event = process.argv[2];
 
@@ -67,7 +83,7 @@ function main() {
 
   if (event === 'end') {
     // Claude Code gives each SessionEnd hook 1.5 s whatever hooks.json says (#842).
-    startBrainlink(['brainlink_write', JSON.stringify({ tool: 'board_checkin', args: { domain, session, ended: true } })]);
+    startBrainlink(['brainlink_write', JSON.stringify({ tool: 'board_checkin', args: versioned({ domain, session, ended: true }) })]);
     return;
   }
   if (event === 'tick') {
@@ -102,6 +118,13 @@ function main() {
   if (!view || !Array.isArray(view.posts) || !Array.isArray(view.sessions)) return;
 
   const isStart = event === 'start';
+  // Said once per session, and only when this plugin knows its own version.
+  // The server's value is checked to its version form, so it cannot carry text.
+  const newer = view.you?.newerVersion;
+  const behind =
+    !seen.toldNewer && VERSION && typeof newer === 'string' && VERSION_RE.test(newer)
+      ? `Brainlink plugin ${VERSION} is behind ${newer} on another session: run /plugin update, then /reload-plugins.`
+      : '';
   // Claims this session lost by being away more than 24 hours. Everything
   // else a resume brings back is already in the board view and the posts.
   const expired = [...(seen.expired || []), ...expiredOf(view)].map((k) => quote(k, 80));
@@ -150,7 +173,7 @@ function main() {
   // Room is kept for the count line at its longest: every claim and
   // session left out, and posts for you only when more than the state keeps.
   const longest = pulledLine(mine.length > KEEP_WAITING ? mine.length : 0, toAll, claims.length, sessions.length);
-  let room = max - Buffer.byteLength(header) - Buffer.byteLength(footer) - (longest ? Buffer.byteLength(longest) + 1 : 0) - 2;
+  let room = max - Buffer.byteLength(header) - Buffer.byteLength(footer) - (longest ? Buffer.byteLength(longest) + 1 : 0) - (behind ? Buffer.byteLength(behind) + 1 : 0) - 2;
   // A line is cut to the room left, after escaping. One that still cannot
   // fit is passed over, never in the way of the entries behind it.
   const shown = [];
@@ -174,16 +197,19 @@ function main() {
       posts: [...shownPosts.map((p) => p.id).reverse(), ...seen.posts].slice(0, KEEP_IDS),
       waiting,
       session,
+      ...(seen.toldNewer || behind ? { toldNewer: true } : {}),
     });
   }
   if (!shown.length) {
     // At start the footer comes even on a quiet board: without its label a
     // session's first post would come back to it as someone else's.
-    if (isStart) emit('SessionStart', `Brainlink board (${domain}): no other active sessions, claims or posts for you.${pulled ? ` ${pulled}` : ''} ${footer}`, max);
-    else if (pulled) emit('PostToolUse', `Brainlink board (${domain}): ${pulled}`, max);
+    const tail = behind ? `\n${behind}` : '';
+    if (isStart) emit('SessionStart', `Brainlink board (${domain}): no other active sessions, claims or posts for you.${pulled ? ` ${pulled}` : ''} ${footer}${tail}`, max);
+    else if (pulled) emit('PostToolUse', `Brainlink board (${domain}): ${pulled}${tail}`, max);
+    else if (behind) emit('PostToolUse', behind, max);
     return;
   }
-  const lines = [header, ...shown.map((e) => e.text), ...(pulled ? [pulled] : []), footer];
+  const lines = [header, ...shown.map((e) => e.text), ...(pulled ? [pulled] : []), footer, ...(behind ? [behind] : [])];
   emit(isStart ? 'SessionStart' : 'PostToolUse', lines.join('\n'), max);
 }
 
@@ -224,7 +250,7 @@ function postLine(p, now, max) {
 // session: it would be refused on every tick, and each refusal costs the CLI
 // its cached catalogue.
 function checkin(args, ms, stateFile, seen) {
-  const { out, refused } = runBrainlink(['brainlink_write', JSON.stringify({ tool: 'board_checkin', args })], ms);
+  const { out, refused } = runBrainlink(['brainlink_write', JSON.stringify({ tool: 'board_checkin', args: versioned(args) })], ms);
   if (refused && stateFile) store(stateFile, { ...seen, disabled: refused });
   if (!out) return null;
   try {
@@ -330,6 +356,7 @@ function load(f) {
       posts: Array.isArray(s.posts) ? s.posts : [],
       waiting: Array.isArray(s.waiting) ? s.waiting.filter((p) => p && typeof p.id === 'string') : [],
       ...(Array.isArray(s.expired) ? { expired: s.expired.filter((k) => typeof k === 'string').slice(0, 100) } : {}),
+      ...(s.toldNewer === true ? { toldNewer: true } : {}),
       ...(typeof s.disabled === 'string' ? { disabled: s.disabled } : {}),
     };
   } catch {
