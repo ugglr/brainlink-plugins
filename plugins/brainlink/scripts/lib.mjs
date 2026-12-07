@@ -5,7 +5,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync, existsSync, statSync, accessSync, realpathSync, constants } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 
 export const CAP_BYTES = 1024; // injected tool-trigger memories
 export const SESSION_CAP_BYTES = 9500; // get_started; the docs cap a hook string at 10,000 chars
@@ -471,4 +471,26 @@ export function failOpen(fn) {
     /* fail open: no output */
   }
   process.exit(0);
+}
+
+// The domain board (board.mjs) keeps state per session and domain: a session
+// whose hooks run in folders naming different domains keeps a cursor and a
+// refusal for each.
+export const boardKey = (sid, domain) => `${sid}-${domain.replace(/[^\w-]/g, '_').slice(0, 64)}`;
+export const boardFile = (sid, domain) => (process.env.CLAUDE_PLUGIN_DATA ? join(process.env.CLAUDE_PLUGIN_DATA, `board-${boardKey(sid, domain)}.json`) : null);
+export const boardHost = () => hostname().replace(/\.local$/, '') || 'host';
+// A session's board label, which SessionStart also passes to get_started as
+// `agent` (#834): the one its board state stored at the first start, kept
+// after that (the hostname drifts between networks, and the harness keeps its
+// session id across --resume), else host/first 8 of the session id. Null
+// without a usable session id.
+export function boardLabel(sid, domain) {
+  if (!sid || !/^[\w-]+$/.test(sid)) return null;
+  try {
+    const s = JSON.parse(readFileSync(boardFile(sid, domain), 'utf8')).session;
+    if (typeof s === 'string' && s.length <= 120) return s;
+  } catch {
+    /* no state yet, or unreadable: a fresh label */
+  }
+  return `${boardHost()}/${sid.slice(0, 8)}`;
 }

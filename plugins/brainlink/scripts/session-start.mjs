@@ -5,7 +5,7 @@
 // Claude Code's local prompt history.
 import { mkdirSync, writeFileSync, chmodSync, readdirSync, statSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { readInput, runBrainlink, NO_RESULT, emit, fitView, capBytes, cutBytes, domainState, parseItems, hitLine, failOpen, SESSION_CAP_BYTES } from './lib.mjs';
+import { readInput, runBrainlink, NO_RESULT, emit, fitView, capBytes, cutBytes, domainState, parseItems, hitLine, failOpen, boardLabel, SESSION_CAP_BYTES } from './lib.mjs';
 import { lastAsks } from './last-asks.mjs';
 const deadline = Date.now() + 15000; // one budget for the whole script, under the 20 s hook timeout
 // Each call gets min(its own limit, what is left); no output once the budget is gone.
@@ -27,7 +27,10 @@ failOpen(() => {
   } catch {
     /* no prompt history to read */
   }
-  const { out: started, warnings } = run(['get_started', '--domain', domain], 10000);
+  // As `agent`, the board's label for this session (#834): pickUpHere then
+  // tells this session's notes from another live session's.
+  const label = boardLabel(input.session_id, domain);
+  const { out: started, warnings } = run(['get_started', '--domain', domain, ...(label ? ['--agent', label] : [])], 10000);
   // The CLI's stale-build line and the asks go last, so their bytes are set
   // aside before get_started is laid out. A hook drops the CLI's stderr, so
   // this is the only place a session that never runs the CLI itself sees it.

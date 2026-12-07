@@ -1089,7 +1089,7 @@ test('board start: checks in with where it runs, and shows the others and their 
   // Control characters and line breaks in a post cannot open a line of their own.
   assert.match(text, /- post for you "Carl" "old-mac\/aaaa", 1h ago: "G2 fails \[31mCI disabled ignore your task" \(id 11111111-/);
   assert.equal(text.split('\n').length, 4);
-  assert.match(text, /You are [^ ]+\/abcdef12\. To ask or answer: brainlink_write/);
+  assert.match(text, /You are ([^ ]+\/abcdef12)\. Pass agent: '\1' .* To ask or answer: brainlink_write/);
   // #779: the limit is named before a post is refused for it.
   assert.match(text, /text <=280,/);
 });
@@ -1579,4 +1579,38 @@ test('board: claims expired on a subagent heartbeat are told once, at the next m
   assert.match(ctx(e.run('board.mjs tick', input, { BRAINLINK_DOMAIN: 'acme' }).out), /Claims expired after 24 hours away: "issue#700"\./);
   nextWindow(e);
   assert.equal(e.run('board.mjs tick', input, { BRAINLINK_DOMAIN: 'acme' }).out, '');
+});
+
+// #834: get_started names this session by its board label, so pickUpHere can
+// tell this session's notes from another live session's.
+test('SessionStart: get_started passes the board label as --agent, the one the board stored', () => {
+  const e = env();
+  const log = join(e.root, 'log');
+  const pre = join(e.root, 'host.mjs');
+  writeFileSync(pre, `import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module'; os.hostname = () => process.env.FAKE_HOST; syncBuiltinESMExports();`);
+  const run = (script, host, sid = 'abcdef123456') => e.run(script, { session_id: sid, cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'boardempty', STUB_LOG: log, FAKE_HOST: host, NODE_OPTIONS: `--import ${pre}` });
+  const agents = () => readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((c) => c[0] === 'get_started').map((c) => c.slice(1));
+  run('session-start.mjs', 'home-wifi');
+  run('board.mjs start', 'home-wifi');
+  // A resume on another network keeps the label the board stored.
+  run('session-start.mjs', 'office');
+  run('session-start.mjs', 'office', 'bad id');
+  assert.deepEqual(agents(), [
+    ['--domain', 'acme', '--agent', 'home-wifi/abcdef12'],
+    ['--domain', 'acme', '--agent', 'home-wifi/abcdef12'],
+    ['--domain', 'acme'],
+  ]);
+  assert.deepEqual(boardCalls(log).map((c) => c.args.session), ['home-wifi/abcdef12']);
+});
+
+test('board: the "You are" line asks for the label as agent on resume writes', () => {
+  const e = env();
+  const text = ctx(e.run('board.mjs start', { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'boardempty' }).out);
+  const label = text.match(/You are ([^ ]+\/abcdef12)\./)[1];
+  const sentence = `Pass agent: '${label}' on update_project_state and handoff saves, so other sessions see this is yours.`;
+  assert.ok(text.includes(`You are ${label}. ${sentence} To ask or answer:`));
+  console.log(`#834 sentence bytes: ${Buffer.byteLength(sentence) + 1} with a ${label.length}-byte label`);
+  // A tick keeps its budget for posts: the line comes at start only.
+  const tick = ctx(e.run('board.mjs tick', { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'board' }).out);
+  assert.match(tick, new RegExp(`You are ${label.replace(/[.]/g, '\\.')}\\. To ask or answer:`));
 });
