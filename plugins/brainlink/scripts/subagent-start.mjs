@@ -3,7 +3,7 @@
 // call per subagent.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { readInput, emit, fitView, failOpen, SESSION_CAP_BYTES } from './lib.mjs';
+import { readInput, emit, fitView, failOpen, liveRules, SESSION_CAP_BYTES } from './lib.mjs';
 
 failOpen(() => {
   const input = readInput();
@@ -13,6 +13,8 @@ failOpen(() => {
   if (!dir || !/^[\w-]+$/.test(input.session_id ?? '')) return;
   const raw = readFileSync(join(dir, `rules-${input.session_id}.json`), 'utf8');
   const { domain, ...rules } = JSON.parse(raw);
+  if (rules.workingDomain) rules.workingDomain = { ...rules.workingDomain, rules: liveRules(rules.workingDomain.rules) };
+  if (rules.you) rules.you = { ...rules.you, rules: liveRules(rules.you.rules) };
   const header = `Brainlink (${domain}): binding rules for this subagent; where the two sets conflict, the domain's win. Durable findings (a decision, a measurement, a blocker): save them if you have Brainlink tools, else include them in your report.`;
   emit('SubagentStart', fitView(rules, domain, header, SESSION_CAP_BYTES), SESSION_CAP_BYTES);
 });
