@@ -198,8 +198,8 @@ const ruleLine = (r) => {
 };
 // A rule whose expiry has passed binds nothing (#622); the cache SessionStart
 // wrote can outlive it within a session.
-export const liveRules = (rules, now = Date.now()) =>
-  Array.isArray(rules) ? rules.filter((r) => !(r?.expiresAt && Date.parse(r.expiresAt) <= now)) : rules;
+export const liveRules = (rules) =>
+  Array.isArray(rules) ? rules.filter((r) => !(r?.expiresAt && Date.parse(r.expiresAt) <= Date.now())) : rules;
 
 // Checkpoints and skills that do not fit whole keep their slugs: a slug says
 // when to pull its page, at a fraction of the bytes. Null when there are no slugs to keep.
