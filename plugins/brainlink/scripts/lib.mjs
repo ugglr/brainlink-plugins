@@ -131,7 +131,8 @@ export function capBytes(text, max) {
 // get_started as whole lines in priority order: the binding rule sets one rule
 // per line, then the resume point (pickUpHere), open threads and projects, then
 // everything else in the order get_started sent it. Over `max`, a rule is kept
-// whole or left out, and every other section too, so no cut lands inside either.
+// whole or left out, and every other section too (checkpoints and skills fall
+// back to their slugs first), so no cut lands inside either.
 // A cut ends with cutNote, which names the sections left out.
 const RULE_SETS = [
   ['workingDomain.rules', 'binding here; they win over you.rules on conflict'],
@@ -191,6 +192,14 @@ const ruleLine = (r) =>
     ? `- ${r.content.replace(/\r\n?|\n/g, '\n  ')}${r.basis ? ` (basis: ${r.basis})` : ''}`
     : JSON.stringify(r);
 
+// Checkpoints and skills that do not fit whole keep their slugs: a slug says
+// when to pull its page, at a fraction of the bytes. Null when there are no slugs to keep.
+const SLUGS_ONLY = new Set(['workingDomain.checkpoints', 'skills']);
+const slugsLine = (name, items) =>
+  SLUGS_ONLY.has(name) && Array.isArray(items) && items.every((i) => typeof i?.slug === 'string')
+    ? `${name} (triggers were cut to fit the hook limit; get_page one before the work its name describes): ${JSON.stringify(items.map((i) => i.slug))}`
+    : null;
+
 export function fitView(view, domain, header, max) {
   const sections = new Map();
   const add = (name, value) => META.has(name) || sections.set(name, value);
@@ -222,7 +231,11 @@ export function fitView(view, domain, header, max) {
       if (!take(title)) rulesLeftOut += items.length;
       else for (const r of items) if (!take(ruleLine(r))) rulesLeftOut++;
     }
-    const namesLeftOut = rest.filter((n) => !take(`${n}: ${JSON.stringify(sections.get(n))}`));
+    const namesLeftOut = rest.filter((n) => {
+      if (take(`${n}: ${JSON.stringify(sections.get(n))}`)) return false;
+      const slugs = slugsLine(n, sections.get(n));
+      return !(slugs && take(slugs));
+    });
     return { lines, rulesLeftOut, namesLeftOut };
   };
   const whole = fit(max);
@@ -300,32 +313,45 @@ export function hitLine(h) {
   return text ? `- ${h.slug ?? ''}: ${text}` : '';
 }
 
-// Does `tool` match `pattern`, where `*` matches any run of characters? Plain
-// string ops: no RegExp is ever built from memory data.
-export function matchTool(pattern, tool) {
-  const parts = pattern.split('*');
-  if (parts.length === 1) return pattern === tool;
-  const first = parts[0];
-  const last = parts[parts.length - 1];
-  if (!tool.startsWith(first) || !tool.endsWith(last)) return false;
-  let pos = first.length;
-  const end = tool.length - last.length;
-  if (pos > end) return false;
-  for (const mid of parts.slice(1, -1)) {
-    const i = tool.indexOf(mid, pos);
-    if (i === -1 || i + mid.length > end) return false;
-    pos = i + mid.length;
-  }
-  return true;
+// The tag form the server stores (backend/src/memory/normalizeTag.ts): a
+// trigger tagged `when:Bash` comes back as `when-bash`. Applied to a tool
+// name, it gives the form a trigger tag is compared with.
+export function normalizeTag(raw) {
+  return String(raw)
+    .normalize('NFKC')
+    .toLowerCase()
+    .trim()
+    .replace(/^when:/, 'when-')
+    .replace(/(?<=\d)\.+(?=\d)/g, '-')
+    .replace(/[\s_]+/g, '-')
+    .replace(/[^a-z0-9-]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+// Does the trigger tag `when-<t>` cover `tool`? Its normalized name equals
+// <t> or starts with `<t>-`, so `when-mcp-github` covers every
+// mcp__github__ tool and `when-bash` is Bash, not BashOutput. Plain string
+// ops: no RegExp is ever built from memory data.
+export function matchTool(tag, tool) {
+  if (!tag.startsWith('when-')) return false;
+  const t = tag.slice(5);
+  const name = normalizeTag(tool);
+  return t !== '' && (name === t || name.startsWith(`${t}-`));
 }
 
 // Shipped work: commit, push, merge, PR or issue writes. Shell commands count
 // only in command position: the start of any line, or after ; & | or an
 // opening paren. A mention mid-line (a quoted string, an echo) is not a
 // command; a heredoc line that starts with one is.
+// Cleanup is not shipped work (#845): a push with --delete or -d, and a
+// merge with --ff-only, are skipped. The lookaheads look only to the end of
+// the same command (the next ; & | or newline), so a real push next to a
+// cleanup push on one line still counts.
 const AT_CMD = '(?:^|[;&|(\\n])\\s*(?:\\w+=\\S*\\s+)*';
+const SAME_CMD = '[^;&|\\n]*';
 const WORK_CMD = new RegExp(
-  `${AT_CMD}(git\\s+(?:-[Cc]\\s+\\S+\\s+)*(commit|push|merge)|gh\\s+(pr\\s+(create|merge)|issue\\s+(create|close)))\\b`,
+  `${AT_CMD}(git\\s+(?:-[Cc]\\s+\\S+\\s+)*(commit|push(?!${SAME_CMD}(?:\\s--delete|\\s-d)\\b)|merge(?!${SAME_CMD}\\s--ff-only\\b))|gh\\s+(pr\\s+(create|merge)|issue\\s+(create|close)))\\b`,
 );
 
 export const isWork = (cmd) => WORK_CMD.test(cmd);

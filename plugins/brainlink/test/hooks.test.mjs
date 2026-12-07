@@ -2,12 +2,12 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, symlinkSync, mkdtempSync, writeFileSync, chmodSync, mkdirSync, rmSync, existsSync, statSync, utimesSync, readdirSync } from 'node:fs';
+import { readFileSync, symlinkSync, mkdtempSync, writeFileSync, chmodSync, mkdirSync, rmSync, existsSync, statSync, utimesSync, readdirSync, cpSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { matchTool, fitView, staleWarning } from '../scripts/lib.mjs';
+import { matchTool, normalizeTag, fitView, staleWarning, SESSION_CAP_BYTES, isWork } from '../scripts/lib.mjs';
 
 const scripts = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
 
@@ -26,7 +26,8 @@ if (a[0] === 'get_started') console.log('rules for ' + arg('--domain'));
 if (a[0] === 'brainlink_write' && mode === 'boardempty') out({ now: '2026-12-04T12:00:00.000Z', next: '2026-12-04T12:00:00.000Z', sessions: [], posts: [], note: 'n' });
 if (a[0] === 'brainlink_write' && mode === 'boardro') { console.error(JSON.stringify({ error: 'read-only key', status: 403, code: 'key_read_only' })); process.exit(1); }
 if (a[0] === 'brainlink_write' && mode === 'board404') { console.error(JSON.stringify({ message: "Context 'acme' not found", statusCode: 404 })); process.exit(1); }
-if (a[0] === 'brainlink_write' && mode === 'board') out({
+if (a[0] === 'brainlink_write' && (mode === 'board' || mode === 'boardnewer')) out({
+  ...(mode === 'boardnewer' ? { you: { session: 'x', newerVersion: '9.9.9' } } : {}),
   now: '2026-12-04T12:00:00.000Z',
   next: '2026-12-04T12:00:00.000Z',
   sessions: [
@@ -39,10 +40,12 @@ if (a[0] === 'brainlink_write' && mode === 'board') out({
   note: 'n',
 });
 if (a[0] === 'list_tags') {
-  // by frequency: 150 plain tags first, the when: tags last; --limit cuts the tail
+  // by frequency: 150 plain tags first, the trigger tags (as the server stores
+  // them) last; --prefix keeps the tags starting with it, --limit cuts the tail
   const all = Array.from({ length: 150 }, (_, i) => ({ tag: 't' + i, count: 200 - i }));
-  all.push({ tag: 'when:Bash', count: 1 }, { tag: 'when:mcp__x__*', count: 1 });
-  out({ items: all.slice(0, Number(arg('--limit') ?? 100)) });
+  if (mode !== 'notriggers') all.push({ tag: 'when-bash', count: 1 }, { tag: 'when-mcp-x', count: 1 }, { tag: 'when-bad_tag', count: 1 });
+  const p = (arg('--prefix') ?? '').toLowerCase();
+  out({ items: all.filter((t) => t.tag.startsWith(p)).slice(0, Number(arg('--limit') ?? 100)) });
 }
 if (a[0] === 'search') {
   const tags = a.flatMap((x, i) => (a[i - 1] === '--tags' ? [x] : []));
@@ -59,8 +62,8 @@ if (a[0] === 'search') {
     ] });
   } else if (tags.length) {
     out({ items: [
-      { slug: 'bash-rule', preview: 'use rg not grep', tags: ['when:Bash', 'x'] },
-      { slug: 'mcp-rule', preview: 'mcp note', tags: ['when:mcp__x__*'] },
+      { slug: 'bash-rule', preview: 'use rg not grep', tags: ['when-bash', 'x'] },
+      { slug: 'mcp-rule', preview: 'mcp note', tags: ['when-mcp-x'] },
     ] });
   }
 }
@@ -201,18 +204,34 @@ test('SessionStart: a .brainlink above the repo root is ignored', () => {
   assert.match(ctx(r.out), /If this project belongs to a Brainlink domain/);
 });
 
-test('SessionStart: caches when:<Tool> memories (one search, tags past the first 100), private modes', () => {
+test('SessionStart: caches when-<tool> memories (list_tags --prefix when-, one search), private modes (#714)', () => {
   const e = env();
   const log = join(e.root, 'log');
   e.run('session-start.mjs', { session_id: 's2', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', STUB_LOG: log });
   assert.match(ctx(e.run('pre-tool-use.mjs', { session_id: 's2', tool_name: 'Bash' }).out), /bash-rule: use rg not grep/);
+  assert.equal(e.run('pre-tool-use.mjs', { session_id: 's2', tool_name: 'BashOutput' }).out, '');
   assert.match(ctx(e.run('pre-tool-use.mjs', { session_id: 's2', tool_name: 'mcp__x__save' }).out), /mcp-rule/);
+  assert.equal(e.run('pre-tool-use.mjs', { session_id: 's2', tool_name: 'mcp__xy__save' }).out, '');
   assert.equal(e.run('pre-tool-use.mjs', { session_id: 's2', tool_name: 'Edit' }).out, '');
   assert.equal(e.run('pre-tool-use.mjs', { session_id: 'other', tool_name: 'Bash' }).out, '');
   assert.equal(statSync(cacheFile(e, 's2')).mode & 0o777, 0o600);
   assert.equal(statSync(e.data).mode & 0o777, 0o700);
   const calls = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  assert.equal(calls.filter((c) => c[0] === 'search' && !c.includes('error-fix')).length, 1);
+  assert.deepEqual(calls.filter((c) => c[0] === 'list_tags'), [['list_tags', '--domain', 'acme', '--prefix', 'when-', '--limit', '500']]);
+  const searches = calls.filter((c) => c[0] === 'search' && !c.includes('error-fix'));
+  assert.equal(searches.length, 1);
+  // A tag outside [a-z0-9-] is not a trigger the server could have stored.
+  assert.deepEqual(searches[0].filter((x, i) => searches[0][i - 1] === '--tags'), ['when-bash', 'when-mcp-x']);
+});
+
+test('SessionStart: no when- tags, no search and no triggers file (#714)', () => {
+  const e = env();
+  const log = join(e.root, 'log');
+  e.run('session-start.mjs', { session_id: 's4', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'notriggers', STUB_LOG: log });
+  const calls = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(calls.filter((c) => c[0] === 'list_tags'), [['list_tags', '--domain', 'acme', '--prefix', 'when-', '--limit', '500']]);
+  assert.equal(calls.filter((c) => c[0] === 'search' && !c.includes('error-fix')).length, 0);
+  assert.ok(!existsSync(cacheFile(e, 's4')));
 });
 
 test('SessionStart: prunes caches older than 7 days; drops a stale file when no triggers', () => {
@@ -362,7 +381,7 @@ test('SubagentStart: over the cap, the note still names the left-out count', () 
 test('PreToolUse: needs no CLI; a corrupt cache fails open', () => {
   const none = env({ stub: false });
   mkdirSync(none.data, { recursive: true });
-  writeFileSync(cacheFile(none, 's'), '{"Bash":["- r: use rg"]}');
+  writeFileSync(cacheFile(none, 's'), '{"when-bash":["- r: use rg"]}');
   assert.match(ctx(none.run('pre-tool-use.mjs', { session_id: 's', tool_name: 'Bash' }).out), /use rg/);
   writeFileSync(cacheFile(none, 's'), '{not json');
   const r = none.run('pre-tool-use.mjs', { session_id: 's', tool_name: 'Bash' });
@@ -370,18 +389,25 @@ test('PreToolUse: needs no CLI; a corrupt cache fails open', () => {
   assert.equal(r.out, '');
 });
 
-test('matchTool: exact, prefix, suffix, ordered middle, no regex from data', () => {
-  assert.ok(matchTool('Bash', 'Bash'));
-  assert.ok(!matchTool('Bash', 'Bash2'));
-  assert.ok(matchTool('mcp__x__*', 'mcp__x__save'));
-  assert.ok(!matchTool('mcp__x__*', 'mcp__y__save'));
-  assert.ok(matchTool('*Edit', 'MultiEdit'));
-  assert.ok(matchTool('a*b*c', 'aXbYc'));
-  assert.ok(!matchTool('a*b*c', 'acb'));
-  assert.ok(!matchTool('ab*bc', 'abc')); // prefix and suffix may not overlap
-  assert.ok(matchTool('*', 'anything'));
-  assert.ok(!matchTool('a.c', 'abc'));
-  assert.ok(matchTool('a(b', 'a(b'));
+test('normalizeTag: the server\'s stored form of a trigger tag and of a tool name (#714)', () => {
+  assert.equal(normalizeTag('when:Bash'), 'when-bash');
+  assert.equal(normalizeTag('when:mcp__github__*'), 'when-mcp-github');
+  assert.equal(normalizeTag('when:mcp__mattermost__create_post'), 'when-mcp-mattermost-create-post');
+  assert.equal(normalizeTag('mcp__github__create_issue'), 'mcp-github-create-issue');
+  assert.equal(normalizeTag(' V1.5 Next.js '), 'v1-5-nextjs');
+  assert.equal(normalizeTag('a:when:b'), 'awhenb');
+});
+
+test('matchTool: a when-<t> tag matches the normalized tool name, whole or as a prefix up to a hyphen (#714)', () => {
+  assert.ok(matchTool('when-bash', 'Bash'));
+  assert.ok(!matchTool('when-bash', 'BashOutput'));
+  assert.ok(matchTool('when-mcp-github', 'mcp__github__create_issue'));
+  assert.ok(!matchTool('when-mcp-github', 'mcp__githubx__a'));
+  assert.ok(matchTool('when-mcp-mattermost-create-post', 'mcp__mattermost__create_post'));
+  assert.ok(!matchTool('bash', 'Bash')); // not a trigger tag
+  assert.ok(!matchTool('when-', 'Bash'));
+  assert.ok(matchTool('when-mcp', 'mcp__x'));
+  assert.ok(!matchTool('when-mcp-x-save', 'mcp__x'));
 });
 
 // A get_started stub that prints `started` and returns the hook's context.
@@ -533,6 +559,53 @@ test('fitView: order after the rules, a many-name note never overflows max', () 
   }
 });
 
+// The warmhand view of #715: rules of about 5.4 KB, nine checkpoints of about 1.8 KB.
+const CHECKPOINT_SLUGS = ['create-warmhand-github-issue', 'quick-search-benchmark', 'ci-no-unnecessary-work', 'pack-release-checklist', 'curator-voice-review', 'billing-change-review', 'prod-migration-gate', 'email-template-check', 'onboarding-copy-review'];
+const warmhandView = (pickUp) => ({
+  guidance: 'g'.repeat(380),
+  you: { rules: Array.from({ length: 6 }, (_, i) => ({ slug: `you-${i}`, content: `You rule ${i}: ${'u'.repeat(200)}` })) },
+  workingDomain: {
+    rules: Array.from({ length: 12 }, (_, i) => ({ slug: `dom-${i}`, content: `Domain rule ${i}: ${'d'.repeat(330)}` })),
+    pickUpHere: { slug: 'state', kind: 'note', content: 'p'.repeat(pickUp) },
+    pointers: Array.from({ length: 5 }, (_, i) => `pointer ${i}: ${'o'.repeat(100)}`),
+    checkpoints: CHECKPOINT_SLUGS.map((slug) => ({ slug, whenToUse: `Before ${slug}: ${'w'.repeat(120)}` })),
+  },
+});
+const warmhandText = (pickUp) => fitView(warmhandView(pickUp), 'warmhand', 'Brainlink get_started (warmhand), already called for you.', SESSION_CAP_BYTES);
+
+test('fitView: checkpoints that do not fit whole keep every slug, with a line saying the triggers were cut (#715)', () => {
+  const text = warmhandText(1700);
+  assert.ok(Buffer.byteLength(text) <= SESSION_CAP_BYTES);
+  assert.doesNotMatch(text, /www/);
+  const line = text.split('\n').find((l) => l.startsWith('workingDomain.checkpoints'));
+  assert.ok(line, 'no checkpoints line');
+  for (const slug of CHECKPOINT_SLUGS) assert.ok(line.includes(slug), slug);
+  assert.match(line, /triggers were cut.*get_page/);
+  assert.doesNotMatch(text.split('\n').at(-1), /checkpoints/);
+});
+
+test('fitView: checkpoints that fit come whole, as before (#715)', () => {
+  const view = warmhandView(1088);
+  const text = warmhandText(1088);
+  assert.ok(Buffer.byteLength(text) <= SESSION_CAP_BYTES);
+  assert.ok(text.split('\n').includes(`workingDomain.checkpoints: ${JSON.stringify(view.workingDomain.checkpoints)}`));
+});
+
+test('fitView: checkpoints whose slugs do not fit either are left out and named (#715)', () => {
+  const text = warmhandText(2800);
+  assert.ok(Buffer.byteLength(text) <= SESSION_CAP_BYTES);
+  assert.match(text, /^workingDomain\.pickUpHere: /m);
+  assert.doesNotMatch(text, /^workingDomain\.checkpoints/m);
+  assert.match(text.split('\n').at(-1), /left out to fit the hook limit: workingDomain\.checkpoints/);
+});
+
+test('fitView: skills that do not fit whole keep every slug too (#715)', () => {
+  const skills = ['skill-a', 'skill-b'].map((slug) => ({ slug, whenToUse: 'w'.repeat(2000), context: 'acme' }));
+  const text = fitView({ workingDomain: { rules: [] }, skills }, 'acme', 'h', 1000);
+  assert.ok(Buffer.byteLength(text) <= 1000);
+  assert.ok(text.split('\n').includes('skills (triggers were cut to fit the hook limit; get_page one before the work its name describes): ["skill-a","skill-b"]'));
+});
+
 test('SessionStart: a view that fits comes whole, with no cut line', () => {
   const text = startedWith({ guidance: 'g', you: { rules: [{ slug: 'u', content: 'c' }] }, workingDomain: { rules: [], pickUpHere: null } });
   assert.deepEqual(text.split('\n').slice(1), [
@@ -579,6 +652,18 @@ test('PostToolUse: a merge right after a nudge is quiet', () => {
   const e = env({ stub: false });
   assert.ok(nudged(postRun(e, bash('git push'))));
   assert.equal(postRun(e, bash('gh pr merge 5')).out, '');
+});
+
+test('isWork: cleanup pushes and ff-only merges are not shipped work (#845)', () => {
+  for (const cmd of ['git push -q origin --delete fix/x', 'git push origin -d fix/x', 'git -C /p push origin --delete fix/x', 'git merge -q --ff-only origin/main']) {
+    assert.equal(isWork(cmd), false, cmd);
+  }
+});
+
+test('isWork: real pushes, merges and PR or issue writes stay shipped work (#845)', () => {
+  for (const cmd of ['git push', 'git push -u origin fix/x', 'git -C /p push', 'git merge feature', 'git commit -m x', 'gh pr merge 26 --merge', 'gh pr create', 'gh issue create', 'gh issue close 5', 'git push origin fix/x && git push origin --delete old']) {
+    assert.equal(isWork(cmd), true, cmd);
+  }
 });
 
 test('PostToolUse: a Brainlink write silences the nudge for 15 minutes, a read does not', () => {
@@ -1099,6 +1184,64 @@ test('board end: returns at once and checks the session in as ended in the backg
   // No CLI: nothing to start, and nothing said.
   const none = env({ stub: false });
   assert.deepEqual(none.run('board.mjs end', { session_id: 'abcdef123456', cwd: none.root }, { BRAINLINK_DOMAIN: 'acme' }), { status: 0, out: '', err: '' });
+});
+
+const PLUGIN_VERSION = JSON.parse(readFileSync(join(scripts, '..', '.claude-plugin', 'plugin.json'), 'utf8')).version;
+
+test('board: every check-in (start, tick, heartbeat, end) sends the plugin version; an unreadable plugin.json sends none (#774)', async () => {
+  const e = env();
+  const log = join(e.root, 'log');
+  const input = { session_id: 'abcdef123456', cwd: e.root };
+  const opts = { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'board', STUB_LOG: log };
+  e.run('board.mjs start', input, opts);
+  nextWindow(e);
+  e.run('board.mjs tick', input, opts);
+  e.run('board.mjs tick', { ...input, agent_id: 'sub1' }, opts);
+  e.run('board.mjs end', input, opts);
+  assert.ok(await until(() => boardCalls(log).length === 4, 4500), 'the end check-in never ran');
+  const calls = boardCalls(log);
+  assert.ok(calls.at(-1).args.ended);
+  for (const c of calls) assert.equal(c.args.version, PLUGIN_VERSION);
+  // The scripts without their plugin.json: the check-in goes out with no version.
+  const bare = join(e.root, 'bare', 'scripts');
+  cpSync(scripts, bare, { recursive: true });
+  const log2 = join(e.root, 'log2');
+  spawnSync(process.execPath, [join(bare, 'board.mjs'), 'start'], {
+    input: JSON.stringify({ session_id: 'bbbbbb123456', cwd: e.root }),
+    env: { PATH: `${join(e.root, 'bin')}:/usr/bin:/bin`, CLAUDE_PLUGIN_DATA: e.data, BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'board', STUB_LOG: log2 },
+  });
+  const [call] = boardCalls(log2);
+  assert.equal(call.tool, 'board_checkin');
+  assert.ok(!('version' in call.args));
+});
+
+test('board: a newer release on another session is said once per session, never without one (#774)', () => {
+  const line = `Brainlink plugin ${PLUGIN_VERSION} is behind 9.9.9 on another session: run /plugin update brainlink, then /reload-plugins.`;
+  const input = { session_id: 'abcdef123456', cwd: '' };
+  const lines = (r) => (r.out ? ctx(r.out).split('\n') : []);
+  // Told at start, then not on the next tick.
+  const e = env();
+  input.cwd = e.root;
+  const newer = { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'boardnewer' };
+  assert.ok(lines(e.run('board.mjs start', input, newer)).includes(line));
+  nextWindow(e);
+  assert.ok(!lines(e.run('board.mjs tick', input, newer)).includes(line));
+  // No newerVersion: never.
+  const quiet = env();
+  input.cwd = quiet.root;
+  const plain = { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'board' };
+  assert.ok(!ctx(quiet.run('board.mjs start', input, plain).out).includes('is behind'));
+  nextWindow(quiet);
+  assert.equal(quiet.run('board.mjs tick', input, plain).out, '');
+  // First seen on a main tick with nothing else new: the line alone, once.
+  nextWindow(quiet);
+  assert.deepEqual(lines(quiet.run('board.mjs tick', input, newer)), [line]);
+  nextWindow(quiet);
+  assert.equal(quiet.run('board.mjs tick', input, newer).out, '');
+  // A subagent's heartbeat says nothing.
+  const sub = env();
+  input.cwd = sub.root;
+  assert.equal(sub.run('board.mjs tick', { ...input, agent_id: 'sub1' }, newer).out, '');
 });
 
 test('PostToolUse: a board post or check-in is not a save, so the nudge still comes', () => {
