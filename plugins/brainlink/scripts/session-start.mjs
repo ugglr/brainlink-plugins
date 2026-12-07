@@ -1,6 +1,6 @@
 // SessionStart: get_started for the project's domain as additional context, and
-// cache the binding rules for SubagentStart and memories tagged `when:<ToolName>`
-// for PreToolUse, and fixes tagged `error-fix` for PostToolUseFailure. A fresh
+// cache the binding rules for SubagentStart and memories tagged `when-<tool>`
+// (saved as `when:<ToolName>`) for PreToolUse, and fixes tagged `error-fix` for PostToolUseFailure. A fresh
 // session also gets the last asks typed in another recent session here, from
 // Claude Code's local prompt history.
 import { mkdirSync, writeFileSync, chmodSync, readdirSync, statSync, rmSync, existsSync } from 'node:fs';
@@ -57,9 +57,9 @@ function cacheSession(sessionId, domain, started) {
   const rules = rulesOnly(started, domain);
   if (rules) writeFileSync(rulesFile, rules, { mode: 0o600 });
   cacheErrorFixes(join(dataDir, `errorfix-${sessionId}.json`));
-  // list_tags is by frequency and has no prefix filter; 500 is its largest limit.
-  const tagItems = parseItems(call(['list_tags', '--domain', domain, '--limit', '500'], 3000) ?? '');
-  const whens = [...new Set(tagItems.map((t) => t.tag).filter((t) => /^when:[A-Za-z0-9_.*-]+$/.test(t)))].slice(0, 20);
+  // The trigger tags alone, as the server stores them (`when:Bash` is `when-bash`).
+  const tagItems = parseItems(call(['list_tags', '--domain', domain, '--prefix', 'when-', '--limit', '500'], 3000) ?? '');
+  const whens = [...new Set(tagItems.map((t) => t.tag).filter((t) => typeof t === 'string' && /^when-[a-z0-9-]+$/.test(t)))].slice(0, 20);
   if (!whens.length) return;
   // One search: --tags is "any of", and each hit lists its own tags.
   const args = ['search', '--domain', domain, '--limit', '50'];
@@ -69,7 +69,7 @@ function cacheSession(sessionId, domain, started) {
     const line = hitLine(h);
     for (const t of h.tags ?? []) {
       if (!line || !whens.includes(t)) continue;
-      const list = (triggers[t.slice(5)] ??= []);
+      const list = (triggers[t] ??= []);
       if (list.length < 10) list.push(line);
     }
   }

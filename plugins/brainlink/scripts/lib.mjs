@@ -313,23 +313,31 @@ export function hitLine(h) {
   return text ? `- ${h.slug ?? ''}: ${text}` : '';
 }
 
-// Does `tool` match `pattern`, where `*` matches any run of characters? Plain
-// string ops: no RegExp is ever built from memory data.
-export function matchTool(pattern, tool) {
-  const parts = pattern.split('*');
-  if (parts.length === 1) return pattern === tool;
-  const first = parts[0];
-  const last = parts[parts.length - 1];
-  if (!tool.startsWith(first) || !tool.endsWith(last)) return false;
-  let pos = first.length;
-  const end = tool.length - last.length;
-  if (pos > end) return false;
-  for (const mid of parts.slice(1, -1)) {
-    const i = tool.indexOf(mid, pos);
-    if (i === -1 || i + mid.length > end) return false;
-    pos = i + mid.length;
-  }
-  return true;
+// The tag form the server stores (backend/src/memory/normalizeTag.ts): a
+// trigger tagged `when:Bash` comes back as `when-bash`. Applied to a tool
+// name, it gives the form a trigger tag is compared with.
+export function normalizeTag(raw) {
+  return String(raw)
+    .normalize('NFKC')
+    .toLowerCase()
+    .trim()
+    .replace(/^when:/, 'when-')
+    .replace(/(?<=\d)\.+(?=\d)/g, '-')
+    .replace(/[\s_]+/g, '-')
+    .replace(/[^a-z0-9-]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+// Does the trigger tag `when-<t>` cover `tool`? Its normalized name equals
+// <t> or starts with `<t>-`, so `when-mcp-github` covers every
+// mcp__github__ tool and `when-bash` is Bash, not BashOutput. Plain string
+// ops: no RegExp is ever built from memory data.
+export function matchTool(tag, tool) {
+  if (!tag.startsWith('when-')) return false;
+  const t = tag.slice(5);
+  const name = normalizeTag(tool);
+  return t !== '' && (name === t || name.startsWith(`${t}-`));
 }
 
 // Shipped work: commit, push, merge, PR or issue writes. Shell commands count

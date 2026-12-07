@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { matchTool, fitView, staleWarning, SESSION_CAP_BYTES, isWork } from '../scripts/lib.mjs';
+import { matchTool, normalizeTag, fitView, staleWarning, SESSION_CAP_BYTES, isWork } from '../scripts/lib.mjs';
 
 const scripts = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
 
@@ -39,10 +39,12 @@ if (a[0] === 'brainlink_write' && mode === 'board') out({
   note: 'n',
 });
 if (a[0] === 'list_tags') {
-  // by frequency: 150 plain tags first, the when: tags last; --limit cuts the tail
+  // by frequency: 150 plain tags first, the trigger tags (as the server stores
+  // them) last; --prefix keeps the tags starting with it, --limit cuts the tail
   const all = Array.from({ length: 150 }, (_, i) => ({ tag: 't' + i, count: 200 - i }));
-  all.push({ tag: 'when:Bash', count: 1 }, { tag: 'when:mcp__x__*', count: 1 });
-  out({ items: all.slice(0, Number(arg('--limit') ?? 100)) });
+  if (mode !== 'notriggers') all.push({ tag: 'when-bash', count: 1 }, { tag: 'when-mcp-x', count: 1 }, { tag: 'when-bad_tag', count: 1 });
+  const p = (arg('--prefix') ?? '').toLowerCase();
+  out({ items: all.filter((t) => t.tag.startsWith(p)).slice(0, Number(arg('--limit') ?? 100)) });
 }
 if (a[0] === 'search') {
   const tags = a.flatMap((x, i) => (a[i - 1] === '--tags' ? [x] : []));
@@ -59,8 +61,8 @@ if (a[0] === 'search') {
     ] });
   } else if (tags.length) {
     out({ items: [
-      { slug: 'bash-rule', preview: 'use rg not grep', tags: ['when:Bash', 'x'] },
-      { slug: 'mcp-rule', preview: 'mcp note', tags: ['when:mcp__x__*'] },
+      { slug: 'bash-rule', preview: 'use rg not grep', tags: ['when-bash', 'x'] },
+      { slug: 'mcp-rule', preview: 'mcp note', tags: ['when-mcp-x'] },
     ] });
   }
 }
@@ -201,18 +203,34 @@ test('SessionStart: a .brainlink above the repo root is ignored', () => {
   assert.match(ctx(r.out), /If this project belongs to a Brainlink domain/);
 });
 
-test('SessionStart: caches when:<Tool> memories (one search, tags past the first 100), private modes', () => {
+test('SessionStart: caches when-<tool> memories (list_tags --prefix when-, one search), private modes (#714)', () => {
   const e = env();
   const log = join(e.root, 'log');
   e.run('session-start.mjs', { session_id: 's2', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', STUB_LOG: log });
   assert.match(ctx(e.run('pre-tool-use.mjs', { session_id: 's2', tool_name: 'Bash' }).out), /bash-rule: use rg not grep/);
+  assert.equal(e.run('pre-tool-use.mjs', { session_id: 's2', tool_name: 'BashOutput' }).out, '');
   assert.match(ctx(e.run('pre-tool-use.mjs', { session_id: 's2', tool_name: 'mcp__x__save' }).out), /mcp-rule/);
+  assert.equal(e.run('pre-tool-use.mjs', { session_id: 's2', tool_name: 'mcp__xy__save' }).out, '');
   assert.equal(e.run('pre-tool-use.mjs', { session_id: 's2', tool_name: 'Edit' }).out, '');
   assert.equal(e.run('pre-tool-use.mjs', { session_id: 'other', tool_name: 'Bash' }).out, '');
   assert.equal(statSync(cacheFile(e, 's2')).mode & 0o777, 0o600);
   assert.equal(statSync(e.data).mode & 0o777, 0o700);
   const calls = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  assert.equal(calls.filter((c) => c[0] === 'search' && !c.includes('error-fix')).length, 1);
+  assert.deepEqual(calls.filter((c) => c[0] === 'list_tags'), [['list_tags', '--domain', 'acme', '--prefix', 'when-', '--limit', '500']]);
+  const searches = calls.filter((c) => c[0] === 'search' && !c.includes('error-fix'));
+  assert.equal(searches.length, 1);
+  // A tag outside [a-z0-9-] is not a trigger the server could have stored.
+  assert.deepEqual(searches[0].filter((x, i) => searches[0][i - 1] === '--tags'), ['when-bash', 'when-mcp-x']);
+});
+
+test('SessionStart: no when- tags, no search and no triggers file (#714)', () => {
+  const e = env();
+  const log = join(e.root, 'log');
+  e.run('session-start.mjs', { session_id: 's4', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'notriggers', STUB_LOG: log });
+  const calls = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(calls.filter((c) => c[0] === 'list_tags'), [['list_tags', '--domain', 'acme', '--prefix', 'when-', '--limit', '500']]);
+  assert.equal(calls.filter((c) => c[0] === 'search' && !c.includes('error-fix')).length, 0);
+  assert.ok(!existsSync(cacheFile(e, 's4')));
 });
 
 test('SessionStart: prunes caches older than 7 days; drops a stale file when no triggers', () => {
@@ -362,7 +380,7 @@ test('SubagentStart: over the cap, the note still names the left-out count', () 
 test('PreToolUse: needs no CLI; a corrupt cache fails open', () => {
   const none = env({ stub: false });
   mkdirSync(none.data, { recursive: true });
-  writeFileSync(cacheFile(none, 's'), '{"Bash":["- r: use rg"]}');
+  writeFileSync(cacheFile(none, 's'), '{"when-bash":["- r: use rg"]}');
   assert.match(ctx(none.run('pre-tool-use.mjs', { session_id: 's', tool_name: 'Bash' }).out), /use rg/);
   writeFileSync(cacheFile(none, 's'), '{not json');
   const r = none.run('pre-tool-use.mjs', { session_id: 's', tool_name: 'Bash' });
@@ -370,18 +388,25 @@ test('PreToolUse: needs no CLI; a corrupt cache fails open', () => {
   assert.equal(r.out, '');
 });
 
-test('matchTool: exact, prefix, suffix, ordered middle, no regex from data', () => {
-  assert.ok(matchTool('Bash', 'Bash'));
-  assert.ok(!matchTool('Bash', 'Bash2'));
-  assert.ok(matchTool('mcp__x__*', 'mcp__x__save'));
-  assert.ok(!matchTool('mcp__x__*', 'mcp__y__save'));
-  assert.ok(matchTool('*Edit', 'MultiEdit'));
-  assert.ok(matchTool('a*b*c', 'aXbYc'));
-  assert.ok(!matchTool('a*b*c', 'acb'));
-  assert.ok(!matchTool('ab*bc', 'abc')); // prefix and suffix may not overlap
-  assert.ok(matchTool('*', 'anything'));
-  assert.ok(!matchTool('a.c', 'abc'));
-  assert.ok(matchTool('a(b', 'a(b'));
+test('normalizeTag: the server\'s stored form of a trigger tag and of a tool name (#714)', () => {
+  assert.equal(normalizeTag('when:Bash'), 'when-bash');
+  assert.equal(normalizeTag('when:mcp__github__*'), 'when-mcp-github');
+  assert.equal(normalizeTag('when:mcp__mattermost__create_post'), 'when-mcp-mattermost-create-post');
+  assert.equal(normalizeTag('mcp__github__create_issue'), 'mcp-github-create-issue');
+  assert.equal(normalizeTag(' V1.5 Next.js '), 'v1-5-nextjs');
+  assert.equal(normalizeTag('a:when:b'), 'awhenb');
+});
+
+test('matchTool: a when-<t> tag matches the normalized tool name, whole or as a prefix up to a hyphen (#714)', () => {
+  assert.ok(matchTool('when-bash', 'Bash'));
+  assert.ok(!matchTool('when-bash', 'BashOutput'));
+  assert.ok(matchTool('when-mcp-github', 'mcp__github__create_issue'));
+  assert.ok(!matchTool('when-mcp-github', 'mcp__githubx__a'));
+  assert.ok(matchTool('when-mcp-mattermost-create-post', 'mcp__mattermost__create_post'));
+  assert.ok(!matchTool('bash', 'Bash')); // not a trigger tag
+  assert.ok(!matchTool('when-', 'Bash'));
+  assert.ok(matchTool('when-mcp', 'mcp__x'));
+  assert.ok(!matchTool('when-mcp-x-save', 'mcp__x'));
 });
 
 // A get_started stub that prints `started` and returns the hook's context.
