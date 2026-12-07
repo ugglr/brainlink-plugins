@@ -187,9 +187,12 @@ const META = new Set([
 // A rule of several lines stays one list item: its later lines are indented,
 // so none can read as the next rule or as a section. Anything that is not a
 // rule with text is shown as it came, never dropped.
+// basis, scope and expiry (#622) ride after the rule, so a one-off reads as one.
+const ruleNote = (r) =>
+  [r.basis && `basis: ${r.basis}`, r.scope && `scope: ${r.scope}`, r.expiresAt && `until: ${r.expiresAt}`].filter(Boolean).join('; ');
 const ruleLine = (r) =>
   typeof r?.content === 'string'
-    ? `- ${r.content.replace(/\r\n?|\n/g, '\n  ')}${r.basis ? ` (basis: ${r.basis})` : ''}`
+    ? `- ${r.content.replace(/\r\n?|\n/g, '\n  ')}${ruleNote(r) ? ` (${ruleNote(r)})` : ''}`
     : JSON.stringify(r);
 
 // Checkpoints and skills that do not fit whole keep their slugs: a slug says

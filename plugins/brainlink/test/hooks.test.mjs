@@ -351,6 +351,16 @@ test('SubagentStart: each rule is one `- ` line, no slug, basis kept', () => {
   assert.doesNotMatch(text, /dom-a|usr-a|"slug"/);
 });
 
+test('SubagentStart: a rule keeps its scope and expiry (#622), basis-only lines unchanged', () => {
+  const text = subagentRules({
+    dom: [{ slug: 'dom-a', content: 'waive the gate', basis: 'inferred', scope: 'once: PR #812', expiresAt: '2026-12-08T23:59:59.999Z' }],
+    usr: [{ slug: 'usr-a', content: 'user rule', scope: 'this repo' }],
+  });
+  const lines = text.split('\n');
+  assert.ok(lines.includes('- waive the gate (basis: inferred; scope: once: PR #812; until: 2026-12-08T23:59:59.999Z)'));
+  assert.ok(lines.includes('- user rule (scope: this repo)'));
+});
+
 test('SessionStart: rules are plain lines too, and a rule of several lines stays one list item', () => {
   const text = startedWith({
     you: { rules: [{ slug: 'usr-a', content: 'user rule', basis: 'inferred' }] },
