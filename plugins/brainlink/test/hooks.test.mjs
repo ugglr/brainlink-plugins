@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { matchTool, fitView, staleWarning } from '../scripts/lib.mjs';
+import { matchTool, fitView, staleWarning, SESSION_CAP_BYTES } from '../scripts/lib.mjs';
 
 const scripts = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
 
@@ -531,6 +531,53 @@ test('fitView: order after the rules, a many-name note never overflows max', () 
     const named = m ? m[1].split(', ') : Object.keys(big).filter((k) => k.startsWith('section-') && !kept.has(k)); // a long list is counted, not named
     assert.deepEqual([...kept, ...named].sort(), Object.keys(big).filter((k) => k !== 'workingDomain').sort());
   }
+});
+
+// The warmhand view of #715: rules of about 5.4 KB, nine checkpoints of about 1.8 KB.
+const CHECKPOINT_SLUGS = ['create-warmhand-github-issue', 'quick-search-benchmark', 'ci-no-unnecessary-work', 'pack-release-checklist', 'curator-voice-review', 'billing-change-review', 'prod-migration-gate', 'email-template-check', 'onboarding-copy-review'];
+const warmhandView = (pickUp) => ({
+  guidance: 'g'.repeat(380),
+  you: { rules: Array.from({ length: 6 }, (_, i) => ({ slug: `you-${i}`, content: `You rule ${i}: ${'u'.repeat(200)}` })) },
+  workingDomain: {
+    rules: Array.from({ length: 12 }, (_, i) => ({ slug: `dom-${i}`, content: `Domain rule ${i}: ${'d'.repeat(330)}` })),
+    pickUpHere: { slug: 'state', kind: 'note', content: 'p'.repeat(pickUp) },
+    pointers: Array.from({ length: 5 }, (_, i) => `pointer ${i}: ${'o'.repeat(100)}`),
+    checkpoints: CHECKPOINT_SLUGS.map((slug) => ({ slug, whenToUse: `Before ${slug}: ${'w'.repeat(120)}` })),
+  },
+});
+const warmhandText = (pickUp) => fitView(warmhandView(pickUp), 'warmhand', 'Brainlink get_started (warmhand), already called for you.', SESSION_CAP_BYTES);
+
+test('fitView: checkpoints that do not fit whole keep every slug, with a line saying the triggers were cut (#715)', () => {
+  const text = warmhandText(1700);
+  assert.ok(Buffer.byteLength(text) <= SESSION_CAP_BYTES);
+  assert.doesNotMatch(text, /www/);
+  const line = text.split('\n').find((l) => l.startsWith('workingDomain.checkpoints'));
+  assert.ok(line, 'no checkpoints line');
+  for (const slug of CHECKPOINT_SLUGS) assert.ok(line.includes(slug), slug);
+  assert.match(line, /triggers were cut.*get_page/);
+  assert.doesNotMatch(text.split('\n').at(-1), /checkpoints/);
+});
+
+test('fitView: checkpoints that fit come whole, as before (#715)', () => {
+  const view = warmhandView(1088);
+  const text = warmhandText(1088);
+  assert.ok(Buffer.byteLength(text) <= SESSION_CAP_BYTES);
+  assert.ok(text.split('\n').includes(`workingDomain.checkpoints: ${JSON.stringify(view.workingDomain.checkpoints)}`));
+});
+
+test('fitView: checkpoints whose slugs do not fit either are left out and named (#715)', () => {
+  const text = warmhandText(2800);
+  assert.ok(Buffer.byteLength(text) <= SESSION_CAP_BYTES);
+  assert.match(text, /^workingDomain\.pickUpHere: /m);
+  assert.doesNotMatch(text, /^workingDomain\.checkpoints/m);
+  assert.match(text.split('\n').at(-1), /left out to fit the hook limit: workingDomain\.checkpoints/);
+});
+
+test('fitView: skills that do not fit whole keep every slug too (#715)', () => {
+  const skills = ['skill-a', 'skill-b'].map((slug) => ({ slug, whenToUse: 'w'.repeat(2000), context: 'acme' }));
+  const text = fitView({ workingDomain: { rules: [] }, skills }, 'acme', 'h', 1000);
+  assert.ok(Buffer.byteLength(text) <= 1000);
+  assert.ok(text.split('\n').includes('skills (triggers were cut to fit the hook limit; get_page one before the work its name describes): ["skill-a","skill-b"]'));
 });
 
 test('SessionStart: a view that fits comes whole, with no cut line', () => {

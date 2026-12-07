@@ -131,7 +131,8 @@ export function capBytes(text, max) {
 // get_started as whole lines in priority order: the binding rule sets one rule
 // per line, then the resume point (pickUpHere), open threads and projects, then
 // everything else in the order get_started sent it. Over `max`, a rule is kept
-// whole or left out, and every other section too, so no cut lands inside either.
+// whole or left out, and every other section too (checkpoints and skills fall
+// back to their slugs first), so no cut lands inside either.
 // A cut ends with cutNote, which names the sections left out.
 const RULE_SETS = [
   ['workingDomain.rules', 'binding here; they win over you.rules on conflict'],
@@ -191,6 +192,14 @@ const ruleLine = (r) =>
     ? `- ${r.content.replace(/\r\n?|\n/g, '\n  ')}${r.basis ? ` (basis: ${r.basis})` : ''}`
     : JSON.stringify(r);
 
+// Checkpoints and skills that do not fit whole keep their slugs: a slug says
+// when to pull its page, at a fraction of the bytes. Null when there are no slugs to keep.
+const SLUGS_ONLY = new Set(['workingDomain.checkpoints', 'skills']);
+const slugsLine = (name, items) =>
+  SLUGS_ONLY.has(name) && Array.isArray(items) && items.every((i) => typeof i?.slug === 'string')
+    ? `${name} (triggers were cut to fit the hook limit; get_page one before the work its name describes): ${JSON.stringify(items.map((i) => i.slug))}`
+    : null;
+
 export function fitView(view, domain, header, max) {
   const sections = new Map();
   const add = (name, value) => META.has(name) || sections.set(name, value);
@@ -222,7 +231,11 @@ export function fitView(view, domain, header, max) {
       if (!take(title)) rulesLeftOut += items.length;
       else for (const r of items) if (!take(ruleLine(r))) rulesLeftOut++;
     }
-    const namesLeftOut = rest.filter((n) => !take(`${n}: ${JSON.stringify(sections.get(n))}`));
+    const namesLeftOut = rest.filter((n) => {
+      if (take(`${n}: ${JSON.stringify(sections.get(n))}`)) return false;
+      const slugs = slugsLine(n, sections.get(n));
+      return !(slugs && take(slugs));
+    });
     return { lines, rulesLeftOut, namesLeftOut };
   };
   const whole = fit(max);
