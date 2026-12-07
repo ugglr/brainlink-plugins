@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, symlinkSync, mkdtempSync, writeFileSync, chmodSync, mkdirSync, rmSync, existsSync, statSync, utimesSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { matchTool, fitView, staleWarning } from '../scripts/lib.mjs';
@@ -14,6 +15,7 @@ const scripts = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
 const STUB = (nodePath) => `#!${nodePath}
 const a = process.argv.slice(2);
 const mode = process.env.STUB_MODE;
+if (mode === 'slow') require('child_process').spawnSync('sleep', ['3']);
 if (process.env.STUB_LOG) require('fs').appendFileSync(process.env.STUB_LOG, JSON.stringify(a) + '\\n');
 if (mode === 'stale' || mode === 'stalefail') console.error('debug noise\\nWarning: a line from the server\\nWarning: this brainlink build is older than its source, so recent fixes are missing. Rebuild: yarn --cwd "/x/cli" build; token=SECRET \\u0007run this');
 if (mode === 'fail' || mode === 'stalefail') process.exit(1);
@@ -1076,14 +1078,27 @@ test('board: a refusal (read-only key, reader role, not a member) turns the boar
   assert.equal(kept.disabled, undefined);
 });
 
-test('board end: checks the session in as ended', () => {
+// `ok()` once it holds, polled until `ms` pass: a detached call lands after its hook returns.
+const until = async (ok, ms) => {
+  for (const t = Date.now(); !ok() && Date.now() - t < ms; ) await delay(50);
+  return ok();
+};
+
+test('board end: returns at once and checks the session in as ended in the background (#842)', async () => {
   const e = env();
   const log = join(e.root, 'log');
-  const r = e.run('board.mjs end', { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'board', STUB_LOG: log });
+  const t = Date.now();
+  const r = e.run('board.mjs end', { session_id: 'abcdef123456', cwd: e.root }, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'slow', STUB_LOG: log });
+  assert.ok(Date.now() - t < 1000, `end took ${Date.now() - t} ms`);
+  assert.equal(r.status, 0);
   assert.equal(r.out, '');
+  assert.ok(await until(() => existsSync(log), 4500), 'the check-in never ran');
+  assert.match(readFileSync(log, 'utf8'), /board_checkin.*\\"ended\\":true/);
   const [call] = boardCalls(log);
-  assert.equal(call.args.ended, true);
   assert.match(call.args.session, /\/abcdef12$/);
+  // No CLI: nothing to start, and nothing said.
+  const none = env({ stub: false });
+  assert.deepEqual(none.run('board.mjs end', { session_id: 'abcdef123456', cwd: none.root }, { BRAINLINK_DOMAIN: 'acme' }), { status: 0, out: '', err: '' });
 });
 
 test('PostToolUse: a board post or check-in is not a save, so the nudge still comes', () => {
@@ -1310,7 +1325,7 @@ test('board start: lists live claims and how to claim; a tick does not repeat th
   assert.equal(e.run('board.mjs tick', input, { BRAINLINK_DOMAIN: 'acme' }).out, '');
 });
 
-test('board: the label is fixed at the first start, whatever the hostname is later', () => {
+test('board: the label is fixed at the first start, whatever the hostname is later', async () => {
   const e = env();
   const log = join(e.root, 'log');
   const pre = join(e.root, 'host.mjs');
@@ -1320,6 +1335,7 @@ test('board: the label is fixed at the first start, whatever the hostname is lat
   nextWindow(e);
   run('board.mjs tick', 'office');
   run('board.mjs end', 'cafe');
+  await until(() => boardCalls(log).length === 3, 2000);
   assert.deepEqual([...new Set(boardCalls(log).map((c) => c.args.session))], ['home-wifi/abcdef12']);
 });
 

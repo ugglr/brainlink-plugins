@@ -2,7 +2,7 @@
 // means exit 0 with no output, so a broken hook never blocks Claude Code, and
 // no hook blocks on purpose either.
 // The `brainlink` CLI holds its own login; nothing secret is read or printed here.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync, existsSync, statSync, accessSync, realpathSync, constants } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
@@ -87,6 +87,21 @@ export function runBrainlink(args, timeoutMs) {
     return { out, warnings: staleWarning(cli, r.stderr || ''), refused };
   } catch {
     return NO_RESULT;
+  }
+}
+
+// Start `brainlink <args>` detached and return at once, never waiting on it or
+// its result: the CLI's own request timeout bounds it. No CLI, or any spawn
+// error: nothing.
+export function startBrainlink(args) {
+  try {
+    const cli = cliPath();
+    if (!cli) return;
+    const child = spawn(cli, args, { env: { ...process.env, PATH: SAFE_DIRS.join(delimiter) }, detached: true, stdio: 'ignore' });
+    child.on('error', () => {});
+    child.unref();
+  } catch {
+    /* a hook never throws */
   }
 }
 
