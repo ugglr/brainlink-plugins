@@ -1335,7 +1335,7 @@ test('board: the label is fixed at the first start, whatever the hostname is lat
   nextWindow(e);
   run('board.mjs tick', 'office');
   run('board.mjs end', 'cafe');
-  await until(() => boardCalls(log).length === 3, 2000);
+  assert.ok(await until(() => boardCalls(log).length === 3, 4500), 'end never checked in');
   assert.deepEqual([...new Set(boardCalls(log).map((c) => c.args.session))], ['home-wifi/abcdef12']);
 });
 
