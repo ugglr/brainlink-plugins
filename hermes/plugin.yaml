@@ -1,0 +1,5 @@
+name: brainlink
+version: 0.1.0
+description: "Brainlink memory provider: loads your binding rules and resume point into every session."
+hooks:
+  - on_session_switch
