@@ -26,6 +26,8 @@ class MemoryProvider(abc.ABC):  # the abstract methods Hermes enforces
 _mp.MemoryProvider = MemoryProvider
 sys.modules.setdefault("agent", _agent)
 sys.modules["agent.memory_provider"] = _mp
+_mp.spawn_context_thread = lambda target, *, name, daemon=True, args=(), kwargs=None: threading.Thread(
+    target=target, args=args, kwargs=kwargs or {}, name=name, daemon=daemon)
 _ss = types.ModuleType("agent.secret_scope")
 _ss.get_secret = lambda name, default=None: os.environ.get(name, default)
 sys.modules["agent.secret_scope"] = _ss
@@ -135,12 +137,17 @@ class ProviderTest(unittest.TestCase):
         self.p.initialize("s1234567")
         self.assertEqual(self.p.state, bl.State.LOADED)
 
-    def test_rejected_by_tool_level_403_and_key_unknown(self):
-        for body in ({"message": "x", "statusCode": 403}, {"code": "key_unknown", "message": "x"}):
-            self.fake.body = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {
-                "isError": True, "content": [{"type": "text", "text": json.dumps(body)}]}})
-            self.p.initialize("s1234567")
-            self.assertEqual(self.p.state, bl.State.REJECTED, body)
+    def test_rejected_by_tool_level_key_unknown(self):
+        self.fake.body = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {
+            "isError": True, "content": [{"type": "text", "text": json.dumps({"code": "key_unknown", "message": "x"})}]}})
+        self.p.initialize("s1234567")
+        self.assertEqual(self.p.state, bl.State.REJECTED)
+
+    def test_tool_level_403_without_key_unknown_is_not_a_rejection(self):
+        self.fake.body = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {
+            "isError": True, "content": [{"type": "text", "text": json.dumps({"message": "x", "statusCode": 403})}]}})
+        self.p.initialize("s1234567")
+        self.assertEqual(self.p.state, bl.State.ERROR)
 
     def test_api_key_text_in_an_error_is_not_a_rejection(self):
         self.fake.body = json.dumps({"jsonrpc": "2.0", "id": 1, "error": {"message": "Missing API key"}})
@@ -153,18 +160,12 @@ class ProviderTest(unittest.TestCase):
         self.assertEqual(self.p.state, bl.State.ERROR)
         self.assertIn("malformed URL", self.p.system_prompt_block())
 
-    def test_notice_callback_on_rejected_and_missing_domain(self):
+    def test_notice_callback_on_rejected(self):
         got = []
         self.fake.status, self.fake.body = 401, "{}"
         self.p.initialize("s1234567", notice_callback=got.append)
         self.assertEqual(len(got), 1)
         self.assertIn("rejected", got[0].text)
-        got.clear()
-        del os.environ[bl.DOMAIN_ENV]
-        self.p.initialize("s1234567", notice_callback=got.append)
-        self.assertEqual(self.p.state, bl.State.ERROR)
-        self.assertIn("domain", got[0].text)
-        self.assertEqual(len(got), 1)
 
     def test_no_callback_is_fine(self):
         self.fake.status, self.fake.body = 401, "{}"
@@ -350,7 +351,15 @@ class SetupTest(unittest.TestCase):
             self.assertEqual((SAVED["config"], SAVED["env"], cfg), ([], {}, {}))
         self.assertEqual(self.fake.calls, [])
 
-    def test_failed_connection_check_still_saves(self):
+    def test_rejected_key_or_unknown_domain_changes_nothing(self):
+        for status, body in ((401, "{}"), (200, json.dumps({"jsonrpc": "2.0", "id": 1, "result": {
+                "isError": True, "content": [{"type": "text", "text": "{\"code\":\"working_domain_not_found\"}"}]}}))):
+            self.fake.status, self.fake.body = status, body
+            cfg = {}
+            self.run_setup(tempfile.gettempdir(), cfg, "synapse_k", "dom", self.fake.url)
+            self.assertEqual((SAVED["config"], SAVED["env"], cfg), ([], {}, {}))
+
+    def test_unreachable_connection_check_still_saves(self):
         with tempfile.TemporaryDirectory() as home:
             self.run_setup(home, {}, "synapse_k", "dom", "http://127.0.0.1:1/mcp")
         self.assertEqual(len(SAVED["config"]), 1)

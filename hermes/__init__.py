@@ -9,7 +9,7 @@ from enum import Enum
 from pathlib import Path
 from typing import NamedTuple
 
-from agent.memory_provider import MemoryProvider
+from agent.memory_provider import MemoryProvider, spawn_context_thread
 from agent.secret_scope import get_secret
 
 from . import client, skills, view
@@ -27,11 +27,9 @@ class State(Enum):
 
 
 class Block(NamedTuple):
-    """The whole session-start state: a named state, the text it renders, and the
-    one skill-sync line (empty when sync has nothing to say)."""
+    """The session-start state: a named state and the text it renders."""
     state: State
     text: str
-    skills_notice: str = ""
 
 
 def _secret(name: str) -> str:
@@ -65,6 +63,8 @@ def _tell_user(callback, text: str) -> None:
 class BrainlinkProvider(MemoryProvider):
     def __init__(self):
         self._block = Block(State.ERROR, "")
+        self._skills_notice = ""
+        self._sync_thread = None
         self._key = ""
         self._domain = ""
         self._url = client.DEFAULT_URL
@@ -97,10 +97,6 @@ class BrainlinkProvider(MemoryProvider):
     def _fetch(self) -> Block:
         """One get_started call mapped to a Block. Never raises."""
         agent = self._agent()
-        if not (self._key and self._domain):
-            # is_available() keeps this from happening; a profile switch can still race it.
-            missing = self._missing() or "the API key or the domain"
-            return Block(State.ERROR, _notice(State.ERROR, self._domain, agent, f"{missing} not set"))
         try:
             v = client.get_started(self._url, self._key, self._domain, agent)
             return Block(State.LOADED, view.render(v, self._domain, agent))
@@ -120,29 +116,45 @@ class BrainlinkProvider(MemoryProvider):
         self._domain = _secret(DOMAIN_ENV)
         self._url = _secret(URL_ENV) or client.DEFAULT_URL
         self._home = kwargs.get("hermes_home") or ""
-        self._syncs = kwargs.get("agent_context") in (None, "primary", "cron")
+        # Hermes skips automatic writes outside the primary agent (cron, flush, subagent).
+        self._syncs = kwargs.get("agent_context") == "primary"
+        self._skills_notice = ""
         self._block = self._fetch()
         if self._block.state is State.REJECTED:
             _tell_user(kwargs.get("notice_callback"), "Brainlink rejected the API key; no memory was loaded.")
-        elif self._block.state is State.ERROR and not self._domain:
-            _tell_user(kwargs.get("notice_callback"), "Brainlink has no working domain; run `hermes memory setup brainlink`.")
-        self._sync_skills(drain_pending=True)
+        self._start_skill_sync()
 
-    def _sync_skills(self, drain_pending: bool) -> None:
-        """Part B. Only after a good get_started: the key and domain are then known to work."""
-        if not (self._syncs and self._home and self._block.state is State.LOADED):
+    def _can_sync(self) -> bool:
+        return bool(self._syncs and self._home and self._block.state is State.LOADED)
+
+    def _start_skill_sync(self) -> None:
+        """Part B, off the session-start path. Its notices go to the state file's pending
+        list and show at the next prompt build or session start. Only after a good
+        get_started: the key and domain are then known to work."""
+        if not self._can_sync():
             return
-        notice = skills.sync(self._url, self._key, self._domain, self._agent(), self._home,
-                             str(Path(self._home) / "skills-brainlink"), drain_pending=drain_pending)
-        if drain_pending:
-            self._block = self._block._replace(skills_notice=notice)
+        self._skills_notice = skills.take_pending(self._url, self._domain, self._home)
+        args = (self._url, self._key, self._domain, self._agent(), self._home)
+        try:
+            self._sync_thread = spawn_context_thread(skills.sync, name="brainlink-skill-sync", args=args)
+            self._sync_thread.start()
+        except Exception as e:  # never block or break the session over skills
+            log.warning("brainlink skill sync not started: %s", e)
 
     def system_prompt_block(self) -> str:
         b = self._block
-        return f"{b.text}\n{b.skills_notice}" if b.skills_notice else b.text
+        if self._can_sync():
+            more = skills.take_pending(self._url, self._domain, self._home)
+            if more:
+                self._skills_notice = f"{self._skills_notice}\n{more}".strip()
+        return f"{b.text}\n{self._skills_notice}" if self._skills_notice else b.text
 
     def on_session_end(self, messages) -> None:
-        self._sync_skills(drain_pending=False)
+        if not self._can_sync():
+            return
+        if self._sync_thread is not None:
+            self._sync_thread.join(timeout=skills.BUDGET_S)   # one sync at a time
+        skills.sync(self._url, self._key, self._domain, self._agent(), self._home)
 
     def on_session_switch(self, new_session_id: str, *, parent_session_id: str = "",
                           reset: bool = False, rewound: bool = False, **kwargs) -> None:
@@ -150,7 +162,7 @@ class BrainlinkProvider(MemoryProvider):
         fresh = self._fetch()
         # A failed refresh keeps the previous view; with none, it shows the failure.
         if fresh.state is State.LOADED or self._block.state is not State.LOADED:
-            self._block = fresh._replace(skills_notice=self._block.skills_notice)
+            self._block = fresh
 
     def get_tool_schemas(self):
         return []  # lifecycle only: Brainlink's tools come from its MCP server
@@ -182,19 +194,21 @@ class BrainlinkProvider(MemoryProvider):
         try:
             client.get_started(url, key, domain, "hermes/setup")
             print("  Connected to Brainlink.")
-        except client.Rejected:
-            print("  Warning: Brainlink rejected this key. Saving anyway.")
         except client.Unreachable:
             print("  Warning: Brainlink is unreachable (offline?). Saving anyway.")
+        except client.Rejected:
+            print("\n  Brainlink rejected this key. Nothing was changed; run setup again.\n")
+            return
         except client.BadReply as e:
-            print(f"  Warning: get_started failed ({e}). Saving anyway.")
+            print(f"\n  get_started failed ({e}), for example an unknown domain. Nothing was changed; run setup again.\n")
+            return
         for env_key, val in ((KEY_ENV, key), (DOMAIN_ENV, domain), (URL_ENV, url)):
             save_env_value(env_key, val, Path(hermes_home) / ".env")
         mem = config.setdefault("memory", {})
         mem["provider"] = "brainlink"
         mem["memory_enabled"] = False
         mem["user_profile_enabled"] = False
-        config.setdefault("skills", {})["create_dir"] = str(Path(hermes_home) / "skills-brainlink")
+        config.setdefault("skills", {})["create_dir"] = str(Path(hermes_home) / skills.SKILLS_DIR)
         save_config(config)
         print("\n  Memory provider: brainlink\n  Start a new session to activate.\n")
 

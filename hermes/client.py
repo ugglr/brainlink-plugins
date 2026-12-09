@@ -11,6 +11,10 @@ class Rejected(Exception):
     """The key was refused (401 or 403)."""
 
 
+class ReadOnly(Exception):
+    """The key can read but not write (tool-level 403, code key_read_only)."""
+
+
 class Unreachable(Exception):
     """Timeout, network failure, or a 5xx."""
 
@@ -78,8 +82,11 @@ def call_tool(url: str, key: str, name: str, args: dict, timeout: float = TIMEOU
         data = None
     if result.get("isError"):
         status = data.get("statusCode") if isinstance(data, dict) else 0
-        if status == 403 or (isinstance(data, dict) and data.get("code") == "key_unknown"):
+        code = data.get("code") if isinstance(data, dict) else None
+        if code == "key_unknown":
             raise Rejected()
+        if code == "key_read_only":
+            raise ReadOnly()
         raise BadReply(text[:200] or f"{name} failed", status if isinstance(status, int) else 0)
     if not isinstance(data, dict):
         raise BadReply(f"{name} returned no JSON object")
