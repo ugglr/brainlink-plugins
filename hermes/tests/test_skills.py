@@ -49,7 +49,7 @@ class FakeBrain:
     def put(self, slug, content, owned=True, kind="skill", mine=True):
         """owned = carries the marker; mine = the server says the caller wrote it."""
         self.pages[slug] = {"slug": slug, "content": content, "kind": kind, "updatedAt": self.stamp(),
-                            "mine": mine, "properties": {skills.MARKER: True} if owned else {}}
+                            **({"mine": True} if mine else {}), "properties": {skills.MARKER: True} if owned else {}}
 
     def tool(self, name, a):
         if name == "create_page" and getattr(self, "read_only", False):
@@ -58,7 +58,7 @@ class FakeBrain:
             return {"message": "unknown key", "code": "key_unknown"}, True
         if name == "list_pages":
             return {"items": [{"slug": s, "kind": p["kind"], "updatedAt": p["updatedAt"],
-                               **({} if self.old_server else {"mine": p["mine"]}),
+                               **({"mine": True} if p.get("mine") and not self.old_server else {}),
                                **({"properties": p["properties"]} if p["properties"] else {})}
                               for s, p in self.pages.items() if p["kind"] == a.get("kind", p["kind"])]}, False
         if name == "get_page":
@@ -126,12 +126,16 @@ class SkillsTest(unittest.TestCase):
         R, R2, F = Remote("t1", True), Remote("t2", True), Remote("t1", False)
         S = lambda: Record(Mode.SYNCED, "x", "h1", "t1")
         C = Record(Mode.COLLISION, "x", "h1", "")
+        U = lambda: Record(Mode.SYNCED, "x", "h1", "")      # starting version unknown
         cases = [
             (L, None, None, Action.CREATE), (L, F, None, Action.COLLIDE), (L, R, None, Action.ADOPT),
             (None, R, None, Action.DOWNLOAD), (None, F, None, Action.NOOP), (None, None, None, Action.NOOP),
             (L2, R, S(), Action.UPDATE), (L, R2, S(), Action.PULL), (L2, R2, S(), Action.CONFLICT),
             (L, R, S(), Action.NOOP), (None, R, S(), Action.DETACH), (L, None, S(), Action.DETACH),
             (None, None, S(), Action.DETACH),
+            (L2, R, U(), Action.UPDATE), (L, R, U(), Action.PULL),
+            # my page was deleted and a teammate reused the slug
+            (L, F, S(), Action.DETACH), (L2, F, S(), Action.DETACH),
             (L2, R2, Record(Mode.DETACHED, "x", "h1", "t1"), Action.NOOP),
             # a collision is decided again every run
             (L, None, C, Action.CREATE), (L, R, C, Action.ADOPT), (L, F, C, Action.COLLIDE), (None, R, C, Action.NOOP),
@@ -171,6 +175,52 @@ class SkillsTest(unittest.TestCase):
         self.brain.calls.clear()
         self.run_sync()
         self.assertEqual([n for n, _ in self.brain.calls], ["list_pages"])
+
+    def test_unknown_version_local_edit_updates_without_notice_or_guard(self):
+        self.write("alpha", skill_text("alpha"))
+        self.run_sync()                                  # record has updated_at ""
+        self.write("alpha", skill_text("alpha", body="edited"))
+        self.assertEqual(self.run_sync(), "")
+        update = next(a for n, a in self.brain.calls if n == "update_page")
+        self.assertNotIn("expectedUpdatedAt", update)
+        self.assertIn("edited", self.brain.pages["alpha"]["content"])
+        self.assertEqual(self.rec("alpha").updated_at, self.brain.pages["alpha"]["updatedAt"])
+
+    def test_synced_page_that_stops_being_mine_detaches_once(self):
+        p = self.write("alpha", skill_text("alpha"))
+        self.brain.receipt_updated_at = True
+        self.run_sync()
+        self.brain.pages["alpha"].pop("mine")            # teammate reused the slug
+        self.brain.pages["alpha"]["content"] = "theirs"
+        self.brain.pages["alpha"]["updatedAt"] = self.brain.stamp()
+        self.brain.calls.clear()
+        note = self.run_sync()
+        self.assertIn("no longer yours", note)
+        self.assertEqual(self.rec("alpha").mode, Mode.DETACHED)
+        self.assertEqual(p.read_text(encoding="utf-8"), skill_text("alpha"))
+        self.assertEqual(self.brain.pages["alpha"]["content"], "theirs")
+        self.assertEqual(self.brain.count("update_page") + self.brain.count("get_page"), 0)
+        self.assertEqual(self.run_sync(), "")
+
+    def test_non_ascii_round_trips_as_utf8(self):
+        text = skill_text("aao", body="Smörgåsröra på svenska: åäö ÅÄÖ")
+        p = self.write("aao", text)
+        p.write_bytes(text.encode("utf-8"))
+        self.run_sync()
+        self.assertEqual(self.brain.pages["aao"]["content"], text)
+        self.brain.pages["aao"]["content"] = text + "ö\n"
+        self.brain.pages["aao"]["updatedAt"] = self.brain.stamp()
+        self.run_sync()
+        self.assertEqual(p.read_bytes().decode("utf-8"), text + "ö\n")
+
+    def test_overlapping_sync_is_skipped(self):
+        self.write("alpha", skill_text("alpha"))
+        with skills._sync_slot(self.home) as free:
+            self.assertTrue(free)
+            self.run_sync()                              # another sync holds the slot
+            self.assertEqual(self.brain.calls, [])
+        self.run_sync()
+        self.assertIn("alpha", self.brain.pages)
 
     def test_update_local_changed(self):
         self.brain.receipt_updated_at = True
@@ -443,7 +493,9 @@ class ProviderSyncTest(unittest.TestCase):
             t0 = time.monotonic()
             p.initialize("sess123456", hermes_home=home, agent_context="primary")
             self.assertLess(time.monotonic() - t0, 0.5)            # get_started only, one slow call
+            t1 = time.monotonic()
             self.assertIn("R1", p.system_prompt_block())
+            self.assertLess(time.monotonic() - t1, 0.2)            # never waits for the running sync
             brain.slow = 0
             p._sync_thread.join(5)
             self.assertIn("alpha", brain.pages)

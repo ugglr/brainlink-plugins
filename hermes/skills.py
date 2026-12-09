@@ -5,11 +5,13 @@ either side. Each skill has an explicit recorded mode (Mode); what to do next is
 pure function of (local file, remote page, record): `decide`.
 """
 import hashlib
+import contextlib
 import json
 import os
 import re
 import threading
 import time
+import uuid
 from enum import Enum
 from pathlib import Path
 from typing import NamedTuple, Optional
@@ -19,6 +21,8 @@ from . import client
 MARKER = "hermesSync"          # page property that says "this page is a synced own skill"
 BUDGET_S = 10.0
 STATE_FILE = "brainlink-skills.json"
+LOCK_FILE = "brainlink-skills.lock"       # flock: state file load/save, across processes
+SYNC_LOCK_FILE = "brainlink-skills.sync.lock"   # flock, non-blocking: one sync at a time
 SKILLS_DIR = "skills-brainlink"   # under hermes_home; setup points skills.create_dir here
 _SLUG_OK = re.compile(r"^[a-z0-9][a-z0-9-]{0,119}$")
 
@@ -75,7 +79,13 @@ def decide(local: Optional[Local], remote: Optional[Remote], rec: Optional[Recor
         return Action.NOOP
     if not local or not remote:
         return Action.DETACH
-    l_changed, r_changed = local.hash != rec.hash, remote.updated_at != rec.updated_at
+    if not remote.owned:
+        return Action.DETACH                     # the slug now belongs to someone else's page
+    l_changed = local.hash != rec.hash
+    if rec.updated_at == "" and remote.updated_at != "":
+        # Starting version unknown (a create receipt without updatedAt): not "remote changed".
+        return Action.UPDATE if l_changed else Action.PULL
+    r_changed = remote.updated_at != rec.updated_at
     if l_changed and r_changed:
         return Action.CONFLICT
     if l_changed:
@@ -123,9 +133,31 @@ def scan(create_dir: Path) -> dict:
     return found
 
 
+_THREAD_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _state_lock(home: Path):
+    """Short critical sections only (state file load, save, take_pending): threads and processes."""
+    with _THREAD_LOCK:
+        try:
+            import fcntl
+            home.mkdir(parents=True, exist_ok=True)
+            f = open(home / LOCK_FILE, "a")
+        except (ImportError, OSError):
+            yield                                  # no flock here: threads still serialize
+            return
+        with f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+
 def _read_all(path: Path) -> dict:
     try:
-        raw = json.loads(path.read_text())
+        raw = json.loads(path.read_text(encoding="utf-8"))
         return raw if isinstance(raw, dict) and raw.get("version") == 2 else {"version": 2, "scopes": {}}
     except (OSError, ValueError):
         return {"version": 2, "scopes": {}}
@@ -152,9 +184,14 @@ def _save(path: Path, scope: str, st: dict) -> None:
         "pending": st["pending"], "read_only_key": st["read_only_key"],
         "skills": {s: {"mode": r.mode.value, "path": r.path, "hash": r.hash, "updated_at": r.updated_at}
                    for s, r in st["skills"].items()}}
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(allst, indent=1))
-    os.replace(tmp, path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp.write_text(json.dumps(allst, indent=1), encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _key_id(key: str) -> str:
@@ -165,7 +202,7 @@ def take_pending(url: str, domain: str, hermes_home: str) -> str:
     """Notices left by earlier runs (collisions, detaches, a background sync), as one line; clears them."""
     try:
         path, scope = Path(hermes_home) / STATE_FILE, _scope_key(url, domain)
-        with _LOCK:
+        with _state_lock(Path(hermes_home)):
             st = _load(path, scope)
             if not st["pending"]:
                 return ""
@@ -189,9 +226,6 @@ class _OutOfTime(Exception):
     pass
 
 
-_LOCK = threading.RLock()
-
-
 def sync(url: str, key: str, domain: str, agent: str, hermes_home: str,
          budget_s: float = BUDGET_S, clock=time.monotonic) -> None:
     """Run one sync of <hermes_home>/skills-brainlink. Never raises, never deletes.
@@ -200,18 +234,42 @@ def sync(url: str, key: str, domain: str, agent: str, hermes_home: str,
     next prompt build or session start (take_pending). Notices about collisions,
     detaches and conflicts are made once: when a record changes."""
     try:
-        with _LOCK:
-            _sync(url, key, domain, agent, Path(hermes_home), budget_s, clock)
+        with _sync_slot(Path(hermes_home)) as free:
+            if free:                             # else a sync is running: the next start catches up
+                _sync(url, key, domain, agent, Path(hermes_home), budget_s, clock)
     except Exception as e:  # fails open
         _note(Path(hermes_home), url, domain, f"sync skipped ({type(e).__name__})")
+
+
+@contextlib.contextmanager
+def _sync_slot(home: Path):
+    """Non-blocking: yields True when this call holds the one sync slot, False when another sync runs."""
+    try:
+        import fcntl
+        home.mkdir(parents=True, exist_ok=True)
+        f = open(home / SYNC_LOCK_FILE, "a")
+    except (ImportError, OSError):
+        yield True
+        return
+    with f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
 
 
 def _note(home: Path, url: str, domain: str, text: str) -> None:
     try:
         scope = _scope_key(url, domain)
-        st = _load(home / STATE_FILE, scope)
-        st["pending"].append(text)
-        _save(home / STATE_FILE, scope, st)
+        with _state_lock(home):
+            st = _load(home / STATE_FILE, scope)
+            st["pending"].append(text)
+            _save(home / STATE_FILE, scope, st)
     except Exception:
         pass
 
@@ -220,7 +278,8 @@ def _sync(url, key, domain, agent, home, budget_s, clock) -> None:
     deadline = clock() + budget_s
     state_path, scope = home / STATE_FILE, _scope_key(url, domain)
     create_dir = home / SKILLS_DIR
-    st = _load(state_path, scope)
+    with _state_lock(home):
+        st = _load(state_path, scope)
     if st["read_only_key"] == _key_id(key):
         return                                   # said once; a different key tries again
     notes = st["pending"]
@@ -231,9 +290,13 @@ def _sync(url, key, domain, agent, home, budget_s, clock) -> None:
             raise _OutOfTime()
         return client.call_tool(url, key, name, {**args, "domain": domain}, timeout=left)
 
+    def save():
+        with _state_lock(home):
+            _save(state_path, scope, st)
+
     def finish():
         if st["skills"] or st["pending"] or st["read_only_key"]:
-            _save(state_path, scope, st)
+            save()
 
     try:
         listing = call("list_pages", {"kind": "skill"}).get("items", [])
@@ -279,7 +342,7 @@ def _sync(url, key, domain, agent, home, budget_s, clock) -> None:
             continue
         if note:
             notes.append(note)
-        _save(state_path, scope, st)
+        save()
     if out_of_time:
         notes.append("sync stopped at its time budget, the rest runs next time")
     if failed:
@@ -295,7 +358,7 @@ def _apply(action, slug, local, remote, rec, recs, call, agent, create_dir) -> s
     """Do one action; returns a notice ('' for none). Raises on a failed call, leaving the record as it was."""
     was_collision = rec is not None and rec.mode is Mode.COLLISION
     if action is Action.CREATE:
-        text = local.path.read_text(errors="replace")
+        text = local.path.read_text(encoding="utf-8", errors="replace")
         name = skill_name(text, local.path.parent.name)
         try:
             page = call("create_page", {"slug": slug, "title": name[:200] or slug, "kind": "skill",
@@ -315,19 +378,21 @@ def _apply(action, slug, local, remote, rec, recs, call, agent, create_dir) -> s
             f"skill '{slug}' was not synced: a page with that name exists and is not yours")
     if action is Action.DETACH:
         recs[slug] = Record(Mode.DETACHED, rec.path, rec.hash, rec.updated_at)
-        return (f"skill '{slug}' was deleted on one side and is no longer synced; nothing was deleted "
+        what = ("its page is no longer yours (the name now belongs to someone else's page)"
+                if remote is not None and local is not None else "it was deleted on one side")
+        return (f"skill '{slug}' is no longer synced: {what}; nothing was deleted "
                 f"(to re-attach, delete its entry from the state file)")
     if action is Action.ADOPT:
-        text = local.path.read_text(errors="replace")
+        text = local.path.read_text(encoding="utf-8", errors="replace")
         page = call("get_page", {"slugOrId": slug})
         if page.get("content") == text:
             recs[slug] = Record(Mode.SYNCED, str(local.path), local.hash, page.get("updatedAt", remote.updated_at))
             return ""
         action = Action.CONFLICT                 # different: local wins, the page history keeps the other edit
     if action in (Action.UPDATE, Action.CONFLICT):
-        text = local.path.read_text(errors="replace")
+        text = local.path.read_text(encoding="utf-8", errors="replace")
         args = {"slugOrId": slug, "content": text, "agent": agent}
-        if action is Action.UPDATE:
+        if action is Action.UPDATE and rec.updated_at:   # "" = version unknown: nothing to guard with
             args["expectedUpdatedAt"] = rec.updated_at
         try:
             page = call("update_page", args)
