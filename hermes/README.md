@@ -7,7 +7,7 @@ Loads your Brainlink binding rules and resume point into every Hermes session th
     hermes plugins install ugglr/brainlink-plugins/hermes
     hermes memory setup brainlink
 
-Setup asks for an API key (stored in `.env` as `BRAINLINK_API_KEY`), a working domain (`BRAINLINK_DOMAIN`) and the MCP URL (`BRAINLINK_URL`, default: the hosted Brainlink). It sets `memory.provider: brainlink`, turns off Hermes's built-in memory (`memory.memory_enabled` and `memory.user_profile_enabled` false), and points `skills.create_dir` at `<hermes_home>/skills-brainlink`. A re-run prompts again with the current values as defaults, then makes one `get_started` call to check them (it saves even if that fails, in case you are offline).
+Setup asks for an API key (stored in `.env` as `BRAINLINK_API_KEY`), a working domain (`BRAINLINK_DOMAIN`) and the MCP URL (`BRAINLINK_URL`, default: the hosted Brainlink). It sets `memory.provider: brainlink`, turns off Hermes's built-in memory (`memory.memory_enabled` and `memory.user_profile_enabled` false), and points `skills.create_dir` at `<hermes_home>/skills-brainlink`. A re-run prompts again with the current values as defaults, then makes one `get_started` call to check them (it saves anyway only if Brainlink is unreachable, in case you are offline; a rejected key or unknown domain changes nothing).
 
 ## What it does
 
@@ -18,11 +18,24 @@ Setup asks for an API key (stored in `.env` as `BRAINLINK_API_KEY`), a working d
 
 Brainlink's tools (search, save and the rest) come from its MCP server, which this plugin does not replace. Add it to `mcp_servers` as usual.
 
+## Skill sync
+
+What syncs: every `SKILL.md` under `<hermes_home>/skills-brainlink` (setup points `skills.create_dir` there, so skills Hermes creates land in it) becomes a skill page in your working domain. Slug = the skill name, body = the whole file. Pages it creates carry the property `hermesSync`. Only the primary agent syncs (not cron, subagents or flushes), on a background thread after `get_started` and again at session end, within about 10 seconds. It never deletes on either side.
+
+- Changed only here: the page is updated. Changed only in Brainlink: the file is rewritten. Changed in both: the file wins and the page history keeps the other edit (one notice).
+- A page of yours with the `hermesSync` mark and no local file (a fresh machine) is downloaded to `skills-brainlink/brainlink/<slug>/SKILL.md`. A teammate's page is never downloaded or touched, even if marked: the server must say the page is yours (`mine`), so an older server downloads and adopts nothing.
+- A local skill whose page already exists and is yours (for example after losing the state file) is adopted: same content, nothing is written; different content, the file wins.
+- A slug held by a page that is not yours, or of another kind, is skipped with one notice, and decided again every run, so it starts syncing once the blocker is gone.
+- A read-only key stops the sync with one notice and does not retry until the key changes. A rejected key stops it with one notice.
+- Renaming a skill is a delete plus a create: the old page detaches and the new name gets a new page.
+
+State is `<hermes_home>/brainlink-skills.json`, one section per Brainlink URL and domain, so changing the domain starts fresh there and leaves the old records alone. Each skill has a mode: `synced`, `detached` or `collision`. Detached means the skill was deleted on one side: it is no longer synced and nothing was deleted anywhere. To re-attach it, delete its entry from the state file. Notices are kept in the same file and shown at the next prompt build or session start.
+
 ## What it does not do
 
 - Subagents get no rules. Hermes runs them without a memory provider, so there is no hook to inject into.
 - No per-turn recall, no fact extraction, no OAuth (a static key only).
-- Skill sync is not built yet.
+- Shared skills are not files: they stay in the `get_started` view and are read with `get_page`.
 
 ## Tests
 
