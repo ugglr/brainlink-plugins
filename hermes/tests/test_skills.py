@@ -39,7 +39,7 @@ class FakeBrain:
                 self.wfile.write(json.dumps({"jsonrpc": "2.0", "id": 1, "result": res}).encode())
         self.srv = HTTPServer(("127.0.0.1", 0), H)
         self.url = f"http://127.0.0.1:{self.srv.server_port}/mcp"
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        threading.Thread(target=lambda: self.srv.serve_forever(poll_interval=0.01), daemon=True).start()
 
     def stamp(self):
         return f"2026-12-09T10:00:{next(self.tick):02d}.000Z"
