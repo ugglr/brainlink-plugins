@@ -89,20 +89,45 @@ class ProviderTest(unittest.TestCase):
         del os.environ[bl.KEY_ENV]
         self.assertFalse(self.p.is_available())
         self.p.initialize("abcdefghij")
-        self.assertEqual(self.p.state, bl.State.NO_KEY)
-        self.assertIn("hermes memory setup brainlink", self.p.system_prompt_block())
+        self.assertEqual(self.p.state, bl.State.NOT_CONFIGURED)
+        out = self.p.system_prompt_block()
+        self.assertIn("the API key is not configured", out)
+        self.assertIn("hermes memory setup brainlink", out)
         self.assertEqual(self.fake.calls, [])
+
+    def test_no_domain(self):
+        del os.environ[bl.DOMAIN_ENV]
+        self.assertFalse(self.p.is_available())
+        self.p.initialize("abcdefghij")
+        self.assertEqual(self.p.state, bl.State.NOT_CONFIGURED)
+        self.assertIn("the domain is not configured", self.p.system_prompt_block())
+        self.assertEqual(self.fake.calls, [])
+
+    def test_neither(self):
+        del os.environ[bl.DOMAIN_ENV], os.environ[bl.KEY_ENV]
+        self.p.initialize("abcdefghij")
+        self.assertIn("the API key and the domain are not configured".replace("are", "is"), self.p.system_prompt_block())
+
+    def test_unexpected_exception_is_error_with_type(self):
+        from brainlink_hermes import client
+        old = client.get_started
+        def boom(*a): raise KeyError("x")
+        client.get_started = boom
+        self.addCleanup(setattr, client, "get_started", old)
+        self.p.initialize("s1234567")
+        self.assertEqual(self.p.state, bl.State.ERROR)
+        self.assertIn("KeyError", self.p.system_prompt_block())
 
     def test_loaded_one_call_with_shape(self):
         self.assertTrue(self.p.is_available())
-        self.p.initialize("abcdefghij-xyz")
+        self.p.initialize("2026-12-09-abcdefghij-3cffd8")
         self.assertEqual(self.p.state, bl.State.LOADED)
         self.assertEqual(len(self.fake.calls), 1)
         auth, req = self.fake.calls[0]
         self.assertEqual(auth, "Bearer synapse_k")
         self.assertEqual(req["method"], "tools/call")
         self.assertEqual(req["params"]["name"], "get_started")
-        self.assertEqual(req["params"]["arguments"], {"domain": "t", "agent": "hermes/abcdefgh"})
+        self.assertEqual(req["params"]["arguments"], {"domain": "t", "agent": "hermes/3cffd8"})
         self.assertEqual(self.p.system_prompt_block(), self.p.system_prompt_block())
         self.assertEqual(len(self.fake.calls), 1)
 
@@ -168,7 +193,7 @@ class ProviderTest(unittest.TestCase):
         self.p.on_session_switch("s7654321", reset=True)
         self.assertEqual(self.p.state, bl.State.LOADED)
         self.assertIn("NEW RULE", self.p.system_prompt_block())
-        self.assertEqual(self.fake.calls[-1][1]["params"]["arguments"]["agent"], "hermes/s7654321")
+        self.assertEqual(self.fake.calls[-1][1]["params"]["arguments"]["agent"], "hermes/654321")
 
     def test_refresh_failed_keeps_previous(self):
         self.p.initialize("s1234567")
@@ -233,6 +258,16 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(envs[bl.DOMAIN_ENV][0], "mydomain")
         self.assertEqual(envs[bl.URL_ENV][0], bl.client.DEFAULT_URL)
         self.assertTrue(envs[bl.KEY_ENV][1].endswith(".env"))
+
+    def test_post_setup_without_domain_changes_nothing(self):
+        saved, envs = [], {}
+        for k in (bl.KEY_ENV, bl.DOMAIN_ENV, bl.URL_ENV):
+            os.environ.pop(k, None)
+        cfg = {}
+        bl.BrainlinkProvider().post_setup(
+            tempfile.gettempdir(), cfg, ask=lambda label, d: d, ask_secret=lambda l: "synapse_k",
+            save_config=saved.append, save_env=lambda k, v, p: envs.__setitem__(k, v))
+        self.assertEqual((saved, envs, cfg), ([], {}, {}))
 
 
 if __name__ == "__main__":

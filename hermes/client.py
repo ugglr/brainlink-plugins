@@ -16,7 +16,14 @@ class Unreachable(Exception):
 
 
 class BadReply(Exception):
-    """Brainlink answered, but not with a usable get_started view."""
+    """Brainlink answered, but with a tool error or an unusable body.
+
+    `status` is the HTTP-style code inside an error body (409 slug taken, 403 not
+    the owner), or 0 when there is none."""
+
+    def __init__(self, text: str, status: int = 0):
+        super().__init__(text)
+        self.status = status
 
 
 def _payload(raw: str) -> dict:
@@ -27,10 +34,11 @@ def _payload(raw: str) -> dict:
     return json.loads(raw)
 
 
-def get_started(url: str, key: str, domain: str, agent: str) -> dict:
+def call_tool(url: str, key: str, name: str, args: dict, timeout: float = TIMEOUT_S) -> dict:
+    """One bearer tools/call; the tool's text result parsed as a JSON object."""
     body = json.dumps({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "get_started", "arguments": {"domain": domain, "agent": agent}},
+        "params": {"name": name, "arguments": args},
     }).encode()
     req = urllib.request.Request(url, data=body, method="POST", headers={
         "content-type": "application/json",
@@ -38,7 +46,7 @@ def get_started(url: str, key: str, domain: str, agent: str) -> dict:
         "authorization": f"Bearer {key}",
     })
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
+        with urllib.request.urlopen(req, timeout=max(0.1, min(timeout, TIMEOUT_S))) as resp:
             raw = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         e.close()
@@ -64,12 +72,17 @@ def get_started(url: str, key: str, domain: str, agent: str) -> dict:
     result = msg.get("result") or {}
     parts = result.get("content") or []
     text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
-    if result.get("isError"):
-        raise BadReply(text[:200] or "get_started failed")
     try:
-        view = json.loads(text)
-    except ValueError as e:
-        raise BadReply("get_started returned no JSON") from e
-    if not isinstance(view, dict):
-        raise BadReply("get_started returned no JSON object")
-    return view
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if result.get("isError"):
+        status = data.get("statusCode") if isinstance(data, dict) else 0
+        raise BadReply(text[:200] or f"{name} failed", status if isinstance(status, int) else 0)
+    if not isinstance(data, dict):
+        raise BadReply(f"{name} returned no JSON object")
+    return data
+
+
+def get_started(url: str, key: str, domain: str, agent: str) -> dict:
+    return call_tool(url, key, "get_started", {"domain": domain, "agent": agent})
