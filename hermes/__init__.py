@@ -109,6 +109,9 @@ class BrainlinkProvider(MemoryProvider):
         if fresh.state is State.LOADED or self._block.state is not State.LOADED:
             self._block = fresh
 
+    def get_tool_schemas(self):
+        return []  # lifecycle only: Brainlink's tools come from its MCP server
+
     def get_config_schema(self):
         return [
             {"key": "api_key", "description": "Brainlink API key", "secret": True,

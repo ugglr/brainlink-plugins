@@ -12,8 +12,17 @@ from pathlib import Path
 # Hermes provides agent.memory_provider; stand in for it.
 _agent = types.ModuleType("agent")
 _mp = types.ModuleType("agent.memory_provider")
-class MemoryProvider:  # noqa: D101
-    pass
+import abc
+class MemoryProvider(abc.ABC):  # the abstract methods Hermes enforces
+    @property
+    @abc.abstractmethod
+    def name(self): ...
+    @abc.abstractmethod
+    def is_available(self): ...
+    @abc.abstractmethod
+    def initialize(self, session_id, **kw): ...
+    @abc.abstractmethod
+    def get_tool_schemas(self): ...
 _mp.MemoryProvider = MemoryProvider
 sys.modules.setdefault("agent", _agent)
 sys.modules["agent.memory_provider"] = _mp
