@@ -132,7 +132,7 @@ export function capBytes(text, max) {
 // per line, then the resume point (pickUpHere), open threads and projects, then
 // everything else in the order get_started sent it. Over `max`, a rule is kept
 // whole or left out, and every other section too (checkpoints and skills fall
-// back to their slugs first), so no cut lands inside either.
+// back to their slugs first, the people map to howToKeep and subject names), so no cut lands inside either.
 // A cut ends with cutNote, which names the sections left out.
 const RULE_SETS = [
   ['workingDomain.rules', 'binding here; they win over you.rules on conflict'],
@@ -140,6 +140,7 @@ const RULE_SETS = [
 ];
 const NEXT = [
   'workingDomain.pickUpHere',
+  'you.map',
   'workingDomain.openThreads',
   'workingDomain.projects',
   'workingDomain.staleProjects',
@@ -212,6 +213,16 @@ const slugsLine = (name, items) =>
     ? `${name} (triggers were cut to fit the hook limit; get_page one before the work its name describes): ${JSON.stringify(items.map((i) => i.slug))}`
     : null;
 
+// The people map that does not fit whole keeps howToKeep (the instruction to
+// who a name and keep its card) and the subject names, and drops the rest.
+const mapLine = (name, map) =>
+  name === 'you.map' && map && typeof map.howToKeep === 'string' && Array.isArray(map.subjects)
+    ? `${name} (subject details were cut to fit the hook limit; who a name for its card): ${JSON.stringify({
+        howToKeep: map.howToKeep,
+        subjects: map.subjects.map((x) => x?.subject ?? x),
+      })}`
+    : null;
+
 export function fitView(view, domain, header, max, agent) {
   const sections = new Map();
   const add = (name, value) => META.has(name) || sections.set(name, value);
@@ -245,8 +256,8 @@ export function fitView(view, domain, header, max, agent) {
     }
     const namesLeftOut = rest.filter((n) => {
       if (take(`${n}: ${JSON.stringify(sections.get(n))}`)) return false;
-      const slugs = slugsLine(n, sections.get(n));
-      return !(slugs && take(slugs));
+      const short = slugsLine(n, sections.get(n)) ?? mapLine(n, sections.get(n));
+      return !(short && take(short));
     });
     return { lines, rulesLeftOut, namesLeftOut };
   };

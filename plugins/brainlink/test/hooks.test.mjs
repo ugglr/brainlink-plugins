@@ -1656,3 +1656,53 @@ test('board: the "You are" line asks for the label as agent on get_started and r
   const tick = ctx(e.run('board.mjs tick', input, { BRAINLINK_DOMAIN: 'acme', STUB_MODE: 'board', ...onHost(e, 'mac') }).out);
   assert.match(tick, /You are mac\/abcdef12\. To ask or answer:/);
 });
+
+const mapView = (subjectBytes) => ({
+  you: {
+    rules: [{ content: 'user rule one' }],
+    map: {
+      howToKeep: 'When a person comes up by name, `who` them and start or update their card.',
+      subjects: ['Ada', 'Bo'].map((subject) => ({ subject, kind: 'person', summary: 's'.repeat(subjectBytes), bullets: ['b'] })),
+    },
+  },
+  workingDomain: { rules: [{ content: 'domain rule one' }], pickUpHere: { title: 'resume' } },
+  skills: [{ slug: 'sk', whenToUse: 'w'.repeat(3000) }],
+});
+
+test('fitView: a people map that fits is kept whole, and is not named as left out', () => {
+  const view = mapView(50);
+  const text = fitView(view, 'acme', 'h', 9500);
+  assert.ok(text.split('\n').includes(`you.map: ${JSON.stringify(view.you.map)}`));
+  assert.doesNotMatch(text, /left out/);
+});
+
+test('fitView: a people map that does not fit keeps howToKeep whole and the subject names', () => {
+  const view = mapView(3000);
+  const text = fitView(view, 'acme', 'h', 2500);
+  assert.ok(Buffer.byteLength(text) <= 2500);
+  const line = text.split('\n').find((l) => l.startsWith('you.map'));
+  assert.ok(line, 'no you.map line');
+  assert.ok(line.includes(view.you.map.howToKeep) || line.includes(JSON.stringify(view.you.map.howToKeep)));
+  assert.ok(line.includes('Ada') && line.includes('Bo'));
+  assert.doesNotMatch(line, /s{50}/);
+  assert.doesNotMatch(text.split('\n').at(-1), /you\.map/);
+});
+
+test('fitView: the map outranks other sections but the rules still come first', () => {
+  const text = fitView(mapView(3000), 'acme', 'h', 2500);
+  const names = text.split('\n').map((l) => l.split(/[ :]/)[0]);
+  const at = (n) => names.indexOf(n);
+  assert.ok(at('workingDomain.rules') < at('you.rules'));
+  assert.ok(at('you.rules') < at('workingDomain.pickUpHere'));
+  assert.ok(at('workingDomain.pickUpHere') < at('you.map'));
+  assert.match(text, /domain rule one/);
+  assert.match(text, /user rule one/);
+});
+
+test('fitView: a map that cannot fit even as names is left out and named', () => {
+  const view = mapView(3000);
+  view.you.map.howToKeep = 'k'.repeat(900);
+  const text = fitView(view, 'acme', 'h', 1000);
+  assert.doesNotMatch(text, /^you\.map/m);
+  assert.match(text.split('\n').at(-1), /you\.map/);
+});
