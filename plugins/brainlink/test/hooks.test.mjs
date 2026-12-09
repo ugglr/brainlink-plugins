@@ -1682,13 +1682,13 @@ test('fitView: a people map that does not fit keeps howToKeep whole and the subj
   assert.ok(Buffer.byteLength(text) <= 2500);
   const line = text.split('\n').find((l) => l.startsWith('you.map'));
   assert.ok(line, 'no you.map line');
-  assert.ok(line.includes(view.you.map.howToKeep) || line.includes(JSON.stringify(view.you.map.howToKeep)));
+  assert.ok(line.includes(JSON.stringify(view.you.map.howToKeep)));
   assert.ok(line.includes('Ada') && line.includes('Bo'));
   assert.doesNotMatch(line, /s{50}/);
   assert.doesNotMatch(text.split('\n').at(-1), /you\.map/);
 });
 
-test('fitView: the map outranks other sections but the rules still come first', () => {
+test('fitView: the rules come first, then pickUpHere, then the map, in that order', () => {
   const text = fitView(mapView(3000), 'acme', 'h', 2500);
   const names = text.split('\n').map((l) => l.split(/[ :]/)[0]);
   const at = (n) => names.indexOf(n);
@@ -1705,4 +1705,26 @@ test('fitView: a map that cannot fit even as names is left out and named', () =>
   const text = fitView(view, 'acme', 'h', 1000);
   assert.doesNotMatch(text, /^you\.map/m);
   assert.match(text.split('\n').at(-1), /you\.map/);
+});
+
+test('fitView: a large map never pushes out open threads or projects; it comes in the short form', () => {
+  const item = (n) => ({ title: `${n} ${'t'.repeat(400)}` });
+  const view = mapView(1200);
+  view.skills = undefined;
+  view.workingDomain.openThreads = [item('thread-1'), item('thread-2'), item('thread-3')];
+  view.workingDomain.projects = [item('project-1'), item('project-2')];
+  const wholeMap = Buffer.byteLength(JSON.stringify(view.you.map));
+  const without = { ...view, you: { ...view.you, map: undefined } };
+  const base = Buffer.byteLength(fitView(without, 'acme', 'h', 100000));
+  // Room for everything but the whole map, with the short form to spare.
+  const max = base + 1000;
+  assert.ok(wholeMap > 1000 + 100, 'the map must not fit whole in the room left');
+  const text = fitView(view, 'acme', 'h', max);
+  assert.ok(Buffer.byteLength(text) <= max);
+  for (const n of ['thread-1', 'thread-2', 'thread-3', 'project-1', 'project-2']) assert.match(text, new RegExp(n));
+  const line = text.split('\n').find((l) => l.startsWith('you.map'));
+  assert.match(line, /subject details were cut/);
+  assert.ok(line.includes(JSON.stringify(view.you.map.howToKeep)));
+  assert.doesNotMatch(line, /s{50}/);
+  assert.doesNotMatch(text, /left out/);
 });

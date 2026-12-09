@@ -129,10 +129,13 @@ export function capBytes(text, max) {
 }
 
 // get_started as whole lines in priority order: the binding rule sets one rule
-// per line, then the resume point (pickUpHere), open threads and projects, then
-// everything else in the order get_started sent it. Over `max`, a rule is kept
-// whole or left out, and every other section too (checkpoints and skills fall
-// back to their slugs first, the people map to howToKeep and subject names), so no cut lands inside either.
+// per line, then the resume point (pickUpHere), open threads, projects, stale
+// projects, the people map, then everything else in the order get_started sent
+// it. Over `max`, a rule is kept whole or left out, and every other section too,
+// so no cut lands inside either. Two fall back to a short form first: checkpoints
+// and skills to their slugs, the people map to howToKeep and subject names. The
+// map ranks below projects so a large one never pushes out threads or projects,
+// and above checkpoints so its short form survives a tight limit.
 // A cut ends with cutNote, which names the sections left out.
 const RULE_SETS = [
   ['workingDomain.rules', 'binding here; they win over you.rules on conflict'],
@@ -140,10 +143,10 @@ const RULE_SETS = [
 ];
 const NEXT = [
   'workingDomain.pickUpHere',
-  'you.map',
   'workingDomain.openThreads',
   'workingDomain.projects',
   'workingDomain.staleProjects',
+  'you.map',
   'workingDomain.pointers',
   'workingDomain.checkpoints',
   'skills',
@@ -216,10 +219,11 @@ const slugsLine = (name, items) =>
 // The people map that does not fit whole keeps howToKeep (the instruction to
 // who a name and keep its card) and the subject names, and drops the rest.
 const mapLine = (name, map) =>
-  name === 'you.map' && map && typeof map.howToKeep === 'string' && Array.isArray(map.subjects)
+  name === 'you.map' && map && typeof map.howToKeep === 'string' && Array.isArray(map.subjects) && map.subjects.every((x) => typeof x?.subject === 'string')
     ? `${name} (subject details were cut to fit the hook limit; who a name for its card): ${JSON.stringify({
         howToKeep: map.howToKeep,
-        subjects: map.subjects.map((x) => x?.subject ?? x),
+        subjects: map.subjects.map((x) => x.subject),
+        ...(map.omitted !== undefined && { omitted: map.omitted }),
       })}`
     : null;
 
