@@ -13,6 +13,7 @@ PROPOSED = ["proposedRulesHint", "proposedRules", "proposedRulesTotal"]
 NEXT = [
     "inbox", "inboxHint",
     "proposedRules",
+    "workingDomain.team",
     "workingDomain.pickUpHere", "workingDomain.openThreads", "workingDomain.projects",
     "workingDomain.staleProjects", "you.map", "workingDomain.pointers",
     "workingDomain.checkpoints", "skills", "fromSubagents", "workingDomain.lastWrite",

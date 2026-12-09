@@ -274,6 +274,18 @@ class ProviderTest(unittest.TestCase):
         self.assertIn("unreachable", self.p.system_prompt_block())
 
 
+class NextOrderTest(unittest.TestCase):
+    def test_inbox_proposed_team_pickup_order(self):
+        v = {"inbox": {"count": 1}, "inboxHint": "ih",
+             "proposedRules": [{"id": "r1", "content": "c"}], "proposedRulesHint": "ph",
+             "proposedRulesTotal": 1,
+             "workingDomain": {"rules": [{"content": "R"}], "pickUpHere": "p",
+                               "team": {"forYou": [], "note": "n"}}}
+        out = view.render(v, "t", "hermes/abc")
+        pos = [out.index(x) for x in ("inbox:", "inboxHint:", "proposedRules", "workingDomain.team", "workingDomain.pickUpHere")]
+        self.assertEqual(pos, sorted(pos))
+
+
 class CutTest(unittest.TestCase):
     def test_over_cap_drops_trailing_sections_whole_and_names_them(self):
         v = {"workingDomain": {"rules": [{"content": "KEEP ME"}], "pickUpHere": "p" * 300,
