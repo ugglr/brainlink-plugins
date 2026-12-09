@@ -81,22 +81,17 @@ def slugify(name: str) -> str:
     return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", name.lower())).strip("-")[:120]
 
 
-def parse(text: str, fallback: str) -> dict:
-    """name and description from the frontmatter; the first body line stands in for a missing description."""
-    out = {}
+def skill_name(text: str, fallback: str) -> str:
+    """The frontmatter `name`, else the fallback (the directory name)."""
     lines = text.splitlines()
-    body = lines
     if lines and lines[0].strip() == "---":
-        end = next((i for i, ln in enumerate(lines[1:], 1) if ln.strip() == "---"), None)
-        if end:
-            for ln in lines[1:end]:
-                k, sep, v = ln.partition(":")
-                if sep and k.strip() in ("name", "description"):
-                    out[k.strip()] = v.strip().strip("\"'")
-            body = lines[end + 1:]
-    name = out.get("name") or fallback
-    desc = out.get("description") or next((x.strip() for x in body if x.strip() and not x.startswith("#")), "")
-    return {"name": name, "description": desc}
+        for ln in lines[1:]:
+            if ln.strip() == "---":
+                break
+            k, sep, v = ln.partition(":")
+            if sep and k.strip() == "name" and v.strip().strip("\"'"):
+                return v.strip().strip("\"'")
+    return fallback
 
 
 def _hash(data: bytes) -> str:
@@ -116,7 +111,7 @@ def scan(create_dir: Path) -> dict:
                 data = p.read_bytes()
             except OSError:
                 continue
-            slug = slugify(parse(data.decode("utf-8", "replace"), p.parent.name)["name"])
+            slug = slugify(skill_name(data.decode("utf-8", "replace"), p.parent.name))
             if _SLUG_OK.match(slug):
                 found.setdefault(slug, Local(p, _hash(data)))
     return found
@@ -235,12 +230,13 @@ def _apply(action, slug, local, remote, rec, recs, call, agent, create_dir) -> s
     """Do one action; returns a notice ('' for none). Raises on a failed call, leaving the record as it was."""
     if action is Action.CREATE:
         text = local.path.read_text(errors="replace")
-        meta = parse(text, local.path.parent.name)
+        name = skill_name(text, local.path.parent.name)
         try:
-            page = call("create_page", {"slug": slug, "title": meta["name"][:200] or slug, "kind": "skill",
+            page = call("create_page", {"slug": slug, "title": name[:200] or slug, "kind": "skill",
                                         "content": text, "properties": {MARKER: True}, "agent": agent})
-        except client.BadReply as e:
-            if e.status in (403, 409):
+        except (client.BadReply, client.Rejected) as e:
+            # The key already listed pages fine, so a refusal here is about this page.
+            if isinstance(e, client.Rejected) or e.status in (403, 409):
                 recs[slug] = Record(Mode.COLLISION, str(local.path), local.hash, "")
                 return f"skill '{slug}' was not synced: that page name belongs to a page you do not own or of another kind"
             raise
@@ -259,8 +255,8 @@ def _apply(action, slug, local, remote, rec, recs, call, agent, create_dir) -> s
             args["expectedUpdatedAt"] = rec.updated_at
         try:
             page = call("update_page", args)
-        except client.BadReply as e:
-            if e.status == 403:
+        except (client.BadReply, client.Rejected) as e:
+            if isinstance(e, client.Rejected) or e.status == 403:
                 recs[slug] = Record(Mode.COLLISION, str(local.path), local.hash, "")
                 return f"skill '{slug}' was not synced: you are not the owner of its page"
             raise

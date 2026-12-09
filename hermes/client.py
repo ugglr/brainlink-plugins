@@ -27,7 +27,8 @@ class BadReply(Exception):
 
 
 def _payload(raw: str) -> dict:
-    # The endpoint answers JSON; tolerate an SSE frame ("data: {...}") too.
+    # Without a protocol-version header the endpoint answers an SSE frame
+    # ("event: message", "data: {...}"); a plain JSON body is tolerated too.
     raw = raw.strip()
     if raw.startswith("event:") or raw.startswith("data:"):
         raw = next((ln[5:].strip() for ln in raw.splitlines() if ln.startswith("data:")), "")
@@ -40,12 +41,12 @@ def call_tool(url: str, key: str, name: str, args: dict, timeout: float = TIMEOU
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {"name": name, "arguments": args},
     }).encode()
-    req = urllib.request.Request(url, data=body, method="POST", headers={
-        "content-type": "application/json",
-        "accept": "application/json, text/event-stream",
-        "authorization": f"Bearer {key}",
-    })
     try:
+        req = urllib.request.Request(url, data=body, method="POST", headers={
+            "content-type": "application/json",
+            "accept": "application/json, text/event-stream",
+            "authorization": f"Bearer {key}",
+        })
         with urllib.request.urlopen(req, timeout=max(0.1, min(timeout, TIMEOUT_S))) as resp:
             raw = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
@@ -55,8 +56,10 @@ def call_tool(url: str, key: str, name: str, args: dict, timeout: float = TIMEOU
         if e.code >= 500:
             raise Unreachable() from e
         raise BadReply(f"HTTP {e.code}") from e
-    except (urllib.error.URLError, OSError, ValueError) as e:  # timeout is an OSError
+    except OSError as e:  # URLError, a refused connection and a timeout are all OSErrors
         raise Unreachable() from e
+    except ValueError as e:  # a malformed URL: a configuration error, not an outage
+        raise BadReply("malformed URL") from e
     try:
         msg = _payload(raw)
     except ValueError as e:
@@ -65,10 +68,7 @@ def call_tool(url: str, key: str, name: str, args: dict, timeout: float = TIMEOU
         raise BadReply("unreadable reply")
     if "error" in msg:
         err = msg["error"] if isinstance(msg["error"], dict) else {}
-        text = str(err.get("message", "error"))
-        if "api key" in text.lower() or "unauthor" in text.lower():
-            raise Rejected()
-        raise BadReply(text[:200])
+        raise BadReply(str(err.get("message", "error"))[:200])
     result = msg.get("result") or {}
     parts = result.get("content") or []
     text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
@@ -78,6 +78,8 @@ def call_tool(url: str, key: str, name: str, args: dict, timeout: float = TIMEOU
         data = None
     if result.get("isError"):
         status = data.get("statusCode") if isinstance(data, dict) else 0
+        if status == 403 or (isinstance(data, dict) and data.get("code") == "key_unknown"):
+            raise Rejected()
         raise BadReply(text[:200] or f"{name} failed", status if isinstance(status, int) else 0)
     if not isinstance(data, dict):
         raise BadReply(f"{name} returned no JSON object")

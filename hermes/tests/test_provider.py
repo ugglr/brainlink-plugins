@@ -26,6 +26,22 @@ class MemoryProvider(abc.ABC):  # the abstract methods Hermes enforces
 _mp.MemoryProvider = MemoryProvider
 sys.modules.setdefault("agent", _agent)
 sys.modules["agent.memory_provider"] = _mp
+_ss = types.ModuleType("agent.secret_scope")
+_ss.get_secret = lambda name, default=None: os.environ.get(name, default)
+sys.modules["agent.secret_scope"] = _ss
+_ct = types.ModuleType("agent.credits_tracker")
+class AgentNotice:
+    def __init__(self, text, level="info", kind="sticky", key=None):
+        self.text, self.level, self.key = text, level, key
+_ct.AgentNotice = AgentNotice
+sys.modules["agent.credits_tracker"] = _ct
+SAVED = {"config": [], "env": {}}
+_hc = types.ModuleType("hermes_cli.config")
+_hc.save_config = lambda c: SAVED["config"].append(c)
+_hc.save_env_value = lambda k, v, p=None: SAVED["env"].__setitem__(k, (v, str(p)))
+_hcp = types.ModuleType("hermes_cli")
+sys.modules["hermes_cli"] = _hcp
+sys.modules["hermes_cli.config"] = _hc
 
 _root = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location(
@@ -49,6 +65,7 @@ class Fake:
         self.calls = []
         self.status = 200
         self.body = None  # raw reply override
+        self.sse = True   # production answers "event: message" frames
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -61,11 +78,13 @@ class Fake:
                 self.send_header("content-type", "application/json")
                 self.end_headers()
                 if fake.body is not None:
-                    self.wfile.write(fake.body.encode())
+                    out = fake.body
                 else:
-                    text = json.dumps(fake.view)
-                    self.wfile.write(json.dumps({"jsonrpc": "2.0", "id": 1,
-                        "result": {"content": [{"type": "text", "text": text}]}}).encode())
+                    out = json.dumps({"jsonrpc": "2.0", "id": 1,
+                        "result": {"content": [{"type": "text", "text": json.dumps(fake.view)}]}})
+                if fake.sse and out.lstrip().startswith("{"):
+                    out = f"event: message\ndata: {out}\n\n"
+                self.wfile.write(out.encode())
         self.view = VIEW
         self.srv = HTTPServer(("127.0.0.1", 0), H)
         self.url = f"http://127.0.0.1:{self.srv.server_port}/mcp"
@@ -85,28 +104,71 @@ class ProviderTest(unittest.TestCase):
         self.addCleanup(lambda: (os.environ.clear(), os.environ.update(self._env)))
         self.p = bl.BrainlinkProvider()
 
-    def test_no_key(self):
+    def test_unavailable_without_key_or_domain_names_what_is_missing(self):
         del os.environ[bl.KEY_ENV]
         self.assertFalse(self.p.is_available())
-        self.p.initialize("abcdefghij")
-        self.assertEqual(self.p.state, bl.State.NOT_CONFIGURED)
-        out = self.p.system_prompt_block()
-        self.assertIn("the API key is not configured", out)
-        self.assertIn("hermes memory setup brainlink", out)
-        self.assertEqual(self.fake.calls, [])
-
-    def test_no_domain(self):
+        self.assertIn("the API key not set", self.p.unavailable_reason())
+        os.environ[bl.KEY_ENV] = "k"
         del os.environ[bl.DOMAIN_ENV]
         self.assertFalse(self.p.is_available())
-        self.p.initialize("abcdefghij")
-        self.assertEqual(self.p.state, bl.State.NOT_CONFIGURED)
-        self.assertIn("the domain is not configured", self.p.system_prompt_block())
-        self.assertEqual(self.fake.calls, [])
+        self.assertIn("the domain not set", self.p.unavailable_reason())
+        del os.environ[bl.KEY_ENV]
+        self.assertIn("the API key and the domain not set", self.p.unavailable_reason())
+        os.environ.update({bl.KEY_ENV: "k", bl.DOMAIN_ENV: "d"})
+        self.assertTrue(self.p.is_available())
 
-    def test_neither(self):
-        del os.environ[bl.DOMAIN_ENV], os.environ[bl.KEY_ENV]
-        self.p.initialize("abcdefghij")
-        self.assertIn("the API key and the domain are not configured".replace("are", "is"), self.p.system_prompt_block())
+    def test_settings_are_read_through_get_secret_not_os_environ(self):
+        seen = []
+        old = bl.get_secret
+        bl.get_secret = lambda n, d=None: (seen.append(n), {"BRAINLINK_API_KEY": "scoped", "BRAINLINK_DOMAIN": "dom",
+                                                            "BRAINLINK_URL": self.fake.url}.get(n, d))[1]
+        self.addCleanup(setattr, bl, "get_secret", old)
+        os.environ.clear()
+        self.assertTrue(self.p.is_available())
+        self.p.initialize("s1234567")
+        self.assertEqual(self.p.state, bl.State.LOADED)
+        self.assertEqual(self.fake.calls[0][0], "Bearer scoped")
+        self.assertIn("BRAINLINK_URL", seen)
+
+    def test_json_reply_is_read_too(self):
+        self.fake.sse = False
+        self.p.initialize("s1234567")
+        self.assertEqual(self.p.state, bl.State.LOADED)
+
+    def test_rejected_by_tool_level_403_and_key_unknown(self):
+        for body in ({"message": "x", "statusCode": 403}, {"code": "key_unknown", "message": "x"}):
+            self.fake.body = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {
+                "isError": True, "content": [{"type": "text", "text": json.dumps(body)}]}})
+            self.p.initialize("s1234567")
+            self.assertEqual(self.p.state, bl.State.REJECTED, body)
+
+    def test_api_key_text_in_an_error_is_not_a_rejection(self):
+        self.fake.body = json.dumps({"jsonrpc": "2.0", "id": 1, "error": {"message": "Missing API key"}})
+        self.p.initialize("s1234567")
+        self.assertEqual(self.p.state, bl.State.ERROR)
+
+    def test_malformed_url_is_error_not_unreachable(self):
+        os.environ[bl.URL_ENV] = "not a url"
+        self.p.initialize("s1234567")
+        self.assertEqual(self.p.state, bl.State.ERROR)
+        self.assertIn("malformed URL", self.p.system_prompt_block())
+
+    def test_notice_callback_on_rejected_and_missing_domain(self):
+        got = []
+        self.fake.status, self.fake.body = 401, "{}"
+        self.p.initialize("s1234567", notice_callback=got.append)
+        self.assertEqual(len(got), 1)
+        self.assertIn("rejected", got[0].text)
+        got.clear()
+        del os.environ[bl.DOMAIN_ENV]
+        self.p.initialize("s1234567", notice_callback=got.append)
+        self.assertEqual(self.p.state, bl.State.ERROR)
+        self.assertIn("domain", got[0].text)
+        self.assertEqual(len(got), 1)
+
+    def test_no_callback_is_fine(self):
+        self.fake.status, self.fake.body = 401, "{}"
+        self.p.initialize("s1234567")
 
     def test_unexpected_exception_is_error_with_type(self):
         from brainlink_hermes import client
@@ -218,7 +280,8 @@ class CutTest(unittest.TestCase):
         out = view.render(v, "t", "hermes/abc", cap=900)
         self.assertLessEqual(len(out.encode()), 900)
         self.assertIn("KEEP ME", out)
-        self.assertIn("workingDomain.pickUpHere", out.split("\n")[1] + out)
+        self.assertIn("workingDomain.pickUpHere", out)
+        self.assertIn("workingDomain.openThreads", out)
         self.assertNotIn("x" * 100, out)
         last = out.splitlines()[-1]
         self.assertIn("left out", last)
@@ -238,36 +301,60 @@ class CutTest(unittest.TestCase):
 
 
 class SetupTest(unittest.TestCase):
+    def setUp(self):
+        self.fake = Fake()
+        self.addCleanup(self.fake.close)
+        self._env = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(self._env)))
+        for k in (bl.KEY_ENV, bl.DOMAIN_ENV, bl.URL_ENV):
+            os.environ.pop(k, None)
+        SAVED["config"].clear()
+        SAVED["env"].clear()
+
+    def run_setup(self, home, cfg, key, *answers):
+        from unittest import mock
+        with mock.patch("getpass.getpass", return_value=key) as gp, \
+                mock.patch("builtins.input", side_effect=list(answers)) as inp:
+            bl.BrainlinkProvider().post_setup(home, cfg)
+        return gp, inp
+
     def test_post_setup_writes_three_keys(self):
-        saved, envs = [], {}
         with tempfile.TemporaryDirectory() as home:
             cfg = {"memory": {"memory_enabled": True, "user_profile_enabled": True}}
-            for k in (bl.KEY_ENV, bl.DOMAIN_ENV, bl.URL_ENV):
-                os.environ.pop(k, None)
-            bl.BrainlinkProvider().post_setup(
-                home, cfg, ask=lambda label, d: "mydomain" if "domain" in label else d,
-                ask_secret=lambda label: "synapse_secret",
-                save_config=lambda c: saved.append(c),
-                save_env=lambda k, v, p: envs.__setitem__(k, (v, str(p))))
-        self.assertIs(saved[0], cfg)
+            self.run_setup(home, cfg, "synapse_secret", "mydomain", self.fake.url)
+        self.assertIs(SAVED["config"][0], cfg)
         self.assertIs(cfg["memory"]["memory_enabled"], False)
         self.assertIs(cfg["memory"]["user_profile_enabled"], False)
         self.assertEqual(cfg["skills"]["create_dir"], str(Path(home) / "skills-brainlink"))
         self.assertEqual(cfg["memory"]["provider"], "brainlink")
-        self.assertEqual(envs[bl.KEY_ENV][0], "synapse_secret")
-        self.assertEqual(envs[bl.DOMAIN_ENV][0], "mydomain")
-        self.assertEqual(envs[bl.URL_ENV][0], bl.client.DEFAULT_URL)
-        self.assertTrue(envs[bl.KEY_ENV][1].endswith(".env"))
+        self.assertEqual(SAVED["env"][bl.KEY_ENV][0], "synapse_secret")
+        self.assertEqual(SAVED["env"][bl.DOMAIN_ENV][0], "mydomain")
+        self.assertTrue(SAVED["env"][bl.KEY_ENV][1].endswith(".env"))
+        self.assertEqual(self.fake.calls[0][0], "Bearer synapse_secret")   # the connection check
 
-    def test_post_setup_without_domain_changes_nothing(self):
-        saved, envs = [], {}
-        for k in (bl.KEY_ENV, bl.DOMAIN_ENV, bl.URL_ENV):
-            os.environ.pop(k, None)
-        cfg = {}
-        bl.BrainlinkProvider().post_setup(
-            tempfile.gettempdir(), cfg, ask=lambda label, d: d, ask_secret=lambda l: "synapse_k",
-            save_config=saved.append, save_env=lambda k, v, p: envs.__setitem__(k, v))
-        self.assertEqual((saved, envs, cfg), ([], {}, {}))
+    def test_rerun_prompts_with_current_values_as_defaults(self):
+        os.environ.update({bl.KEY_ENV: "synapse_current1234", bl.DOMAIN_ENV: "olddom", bl.URL_ENV: self.fake.url})
+        with tempfile.TemporaryDirectory() as home:
+            gp, inp = self.run_setup(home, {}, "", "", "")          # all blank: keep everything
+        self.assertIn("current: ...1234", gp.call_args[0][0])
+        self.assertIn("[olddom]", inp.call_args_list[0][0][0])
+        self.assertIn(f"[{self.fake.url}]", inp.call_args_list[1][0][0])
+        self.assertEqual(SAVED["env"][bl.KEY_ENV][0], "synapse_current1234")
+        self.assertEqual(SAVED["env"][bl.DOMAIN_ENV][0], "olddom")
+        self.assertEqual(len(SAVED["config"]), 1)
+
+    def test_without_domain_or_key_changes_nothing(self):
+        for key, dom in (("synapse_k", ""), ("", "dom")):
+            cfg = {}
+            self.run_setup(tempfile.gettempdir(), cfg, key, dom, self.fake.url)
+            self.assertEqual((SAVED["config"], SAVED["env"], cfg), ([], {}, {}))
+        self.assertEqual(self.fake.calls, [])
+
+    def test_failed_connection_check_still_saves(self):
+        with tempfile.TemporaryDirectory() as home:
+            self.run_setup(home, {}, "synapse_k", "dom", "http://127.0.0.1:1/mcp")
+        self.assertEqual(len(SAVED["config"]), 1)
+        self.assertEqual(SAVED["env"][bl.DOMAIN_ENV][0], "dom")
 
 
 if __name__ == "__main__":

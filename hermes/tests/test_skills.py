@@ -34,9 +34,9 @@ class FakeBrain:
                 if err:
                     res["isError"] = True
                 self.send_response(200)
-                self.send_header("content-type", "application/json")
+                self.send_header("content-type", "text/event-stream")
                 self.end_headers()
-                self.wfile.write(json.dumps({"jsonrpc": "2.0", "id": 1, "result": res}).encode())
+                self.wfile.write(("event: message\ndata: " + json.dumps({"jsonrpc": "2.0", "id": 1, "result": res}) + "\n\n").encode())
         self.srv = HTTPServer(("127.0.0.1", 0), H)
         self.url = f"http://127.0.0.1:{self.srv.server_port}/mcp"
         threading.Thread(target=lambda: self.srv.serve_forever(poll_interval=0.01), daemon=True).start()
