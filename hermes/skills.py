@@ -11,6 +11,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 import uuid
 from enum import Enum
 from pathlib import Path
@@ -94,7 +95,11 @@ def decide(local: Optional[Local], remote: Optional[Remote], rec: Optional[Recor
 
 
 def slugify(name: str) -> str:
-    return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", name.lower())).strip("-")[:120]
+    """Brainlink's normalizeSlug (backend/src/memory/normalizeSlug.ts), step for step."""
+    t = unicodedata.normalize("NFKC", name).lower().strip()
+    t = re.sub(r"[\s_.]+", "-", t)
+    t = re.sub(r"[^a-z0-9-]", "", t)
+    return re.sub(r"-+", "-", t).strip("-")
 
 
 def skill_name(text: str, fallback: str) -> str:
@@ -114,8 +119,10 @@ def _hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def scan(create_dir: Path) -> dict:
-    """slug -> Local for every SKILL.md under create_dir (first path wins on a repeat)."""
+def scan(create_dir: Path, skipped: Optional[list] = None) -> dict:
+    """slug -> Local for every SKILL.md under create_dir (first path wins on a repeat).
+    A name that normalizes to nothing falls back to the directory name; if that is empty
+    too, the skill is skipped and its directory name goes to `skipped`."""
     found = {}
     if not create_dir.is_dir():
         return found
@@ -127,9 +134,11 @@ def scan(create_dir: Path) -> dict:
                 data = p.read_bytes()
             except OSError:
                 continue
-            slug = slugify(skill_name(data.decode("utf-8", "replace"), p.parent.name))
+            slug = slugify(skill_name(data.decode("utf-8", "replace"), p.parent.name)) or slugify(p.parent.name)
             if _SLUG_OK.match(slug):
                 found.setdefault(slug, Local(p, _hash(data)))
+            elif skipped is not None:
+                skipped.append(p.parent.name)
     return found
 
 
@@ -226,6 +235,10 @@ class _OutOfTime(Exception):
     pass
 
 
+class _TooOld(Exception):
+    pass
+
+
 def sync(url: str, key: str, domain: str, agent: str, hermes_home: str,
          budget_s: float = BUDGET_S, clock=time.monotonic) -> None:
     """Run one sync of <hermes_home>/skills-brainlink. Never raises, never deletes.
@@ -241,26 +254,35 @@ def sync(url: str, key: str, domain: str, agent: str, hermes_home: str,
         _note(Path(hermes_home), url, domain, f"sync skipped ({type(e).__name__})")
 
 
+_SYNC_THREAD_LOCK = threading.Lock()
+
+
 @contextlib.contextmanager
 def _sync_slot(home: Path):
     """Non-blocking: yields True when this call holds the one sync slot, False when another sync runs."""
-    try:
-        import fcntl
-        home.mkdir(parents=True, exist_ok=True)
-        f = open(home / SYNC_LOCK_FILE, "a")
-    except (ImportError, OSError):
-        yield True
+    if not _SYNC_THREAD_LOCK.acquire(blocking=False):      # works everywhere, flock or not
+        yield False
         return
-    with f:
+    try:
         try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            yield False
-            return
-        try:
+            import fcntl
+            home.mkdir(parents=True, exist_ok=True)
+            f = open(home / SYNC_LOCK_FILE, "a")
+        except (ImportError, OSError):
             yield True
-        finally:
-            fcntl.flock(f, fcntl.LOCK_UN)
+            return
+        with f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+    finally:
+        _SYNC_THREAD_LOCK.release()
 
 
 def _note(home: Path, url: str, domain: str, text: str) -> None:
@@ -282,7 +304,8 @@ def _sync(url, key, domain, agent, home, budget_s, clock) -> None:
         st = _load(state_path, scope)
     if st["read_only_key"] == _key_id(key):
         return                                   # said once; a different key tries again
-    notes = st["pending"]
+    notes = []                                   # this sync's new notices; the file's pending list is not ours to rewrite
+    saved = [0]
 
     def call(name, args):
         left = deadline - clock()
@@ -291,11 +314,16 @@ def _sync(url, key, domain, agent, home, budget_s, clock) -> None:
         return client.call_tool(url, key, name, {**args, "domain": domain}, timeout=left)
 
     def save():
+        """Our records and key, plus only the notices added since the last save, on top of
+        whatever pending the file holds now (take_pending may have shown and cleared some)."""
         with _state_lock(home):
-            _save(state_path, scope, st)
+            cur = _load(state_path, scope)
+            _save(state_path, scope, {"skills": st["skills"], "read_only_key": st["read_only_key"],
+                                      "pending": cur["pending"] + notes[saved[0]:]})
+            saved[0] = len(notes)
 
     def finish():
-        if st["skills"] or st["pending"] or st["read_only_key"]:
+        if st["skills"] or notes or st["read_only_key"] or saved[0]:
             save()
 
     try:
@@ -315,7 +343,10 @@ def _sync(url, key, domain, agent, home, budget_s, clock) -> None:
     except (client.Unreachable, client.BadReply):
         return                                   # nothing to say about an outage; the next run retries
 
-    locals_ = scan(create_dir)
+    skipped = []
+    locals_ = scan(create_dir, skipped)
+    for name in skipped:
+        notes.append(f"skill in '{name}' was not synced: its name has no usable letters or digits")
     recs = st["skills"]
     failed, out_of_time, stopped = 0, False, False
     for slug in sorted(set(locals_) | {s for s, r in remotes.items() if r.owned} | set(recs)):
@@ -327,6 +358,10 @@ def _sync(url, key, domain, agent, home, budget_s, clock) -> None:
             note = _apply(action, slug, local, remote, rec, recs, call, agent, create_dir)
         except _OutOfTime:
             out_of_time = True
+            break
+        except _TooOld:
+            notes.append("this Brainlink server is too old for skill sync (needs page ownership); skills are not synced")
+            stopped = True
             break
         except client.Rejected:
             notes.append("sync stopped: Brainlink rejected the API key")
@@ -369,8 +404,9 @@ def _apply(action, slug, local, remote, rec, recs, call, agent, create_dir) -> s
                 return "" if was_collision else (
                     f"skill '{slug}' was not synced: its page name is taken by a page that is not yours or of another kind")
             raise
-        # The receipt's updatedAt when the server sends one; else "", and the next run settles it.
-        recs[slug] = Record(Mode.SYNCED, str(local.path), local.hash, page.get("updatedAt", ""))
+        if not page.get("updatedAt"):    # a server older than Brainlink #891: no `mine`, it would detach next run
+            raise _TooOld()
+        recs[slug] = Record(Mode.SYNCED, str(local.path), local.hash, page["updatedAt"])
         return ""
     if action is Action.COLLIDE:
         recs[slug] = Record(Mode.COLLISION, str(local.path), local.hash, "")

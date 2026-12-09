@@ -20,7 +20,7 @@ class FakeBrain:
         self.foreign = set()  # slugs another owner holds: updates are refused
         self.slow = 0.0
         self.old_server = False   # no `mine` field
-        self.receipt_updated_at = False
+        self.receipt_updated_at = True
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -155,10 +155,26 @@ class SkillsTest(unittest.TestCase):
         self.assertEqual((args["slug"], args["title"], args["domain"]), ("alpha", "alpha", "d"))
         self.assertEqual(self.brain.count("get_page"), 0)        # no extra read for updatedAt
         self.assertEqual(self.rec("alpha").mode, Mode.SYNCED)
-        self.assertEqual(self.rec("alpha").updated_at, "")        # receipt had none: next run settles it
+        self.assertEqual(self.rec("alpha").updated_at, self.brain.pages["alpha"]["updatedAt"])
+
+    def unknown_version(self, slug):
+        """Make the record look like one whose starting version is unknown."""
+        p = self.home / skills.STATE_FILE
+        raw = json.loads(p.read_text())
+        raw["scopes"][skills._scope_key(self.brain.url, self.domain)]["skills"][slug]["updated_at"] = ""
+        p.write_text(json.dumps(raw))
+
+    def test_receipt_without_updated_at_means_old_server_records_nothing_and_stops(self):
+        self.brain.receipt_updated_at = False
+        self.write("alpha", skill_text("alpha"))
+        self.write("beta", skill_text("beta"))
+        note = self.run_sync()
+        self.assertIn("too old for skill sync", note)
+        self.assertEqual(self.brain.count("create_page"), 1)     # stopped at the first
+        self.assertIsNone(self.rec("alpha"))
+        self.assertEqual(note.count("too old"), 1)
 
     def test_create_uses_receipt_updated_at_when_present(self):
-        self.brain.receipt_updated_at = True
         self.write("alpha", skill_text("alpha"))
         self.run_sync()
         self.assertEqual(self.rec("alpha").updated_at, self.brain.pages["alpha"]["updatedAt"])
@@ -169,6 +185,7 @@ class SkillsTest(unittest.TestCase):
     def test_empty_updated_at_settles_on_the_next_run_without_data_loss(self):
         p = self.write("alpha", skill_text("alpha"))
         self.run_sync()
+        self.unknown_version("alpha")
         self.run_sync()                                  # PULL of the identical body
         self.assertEqual(p.read_text(), skill_text("alpha"))
         self.assertEqual(self.rec("alpha").updated_at, self.brain.pages["alpha"]["updatedAt"])
@@ -178,7 +195,8 @@ class SkillsTest(unittest.TestCase):
 
     def test_unknown_version_local_edit_updates_without_notice_or_guard(self):
         self.write("alpha", skill_text("alpha"))
-        self.run_sync()                                  # record has updated_at ""
+        self.run_sync()
+        self.unknown_version("alpha")
         self.write("alpha", skill_text("alpha", body="edited"))
         self.assertEqual(self.run_sync(), "")
         update = next(a for n, a in self.brain.calls if n == "update_page")
@@ -188,7 +206,6 @@ class SkillsTest(unittest.TestCase):
 
     def test_synced_page_that_stops_being_mine_detaches_once(self):
         p = self.write("alpha", skill_text("alpha"))
-        self.brain.receipt_updated_at = True
         self.run_sync()
         self.brain.pages["alpha"].pop("mine")            # teammate reused the slug
         self.brain.pages["alpha"]["content"] = "theirs"
@@ -212,6 +229,57 @@ class SkillsTest(unittest.TestCase):
         self.brain.pages["aao"]["updatedAt"] = self.brain.stamp()
         self.run_sync()
         self.assertEqual(p.read_bytes().decode("utf-8"), text + "ö\n")
+
+    def test_notice_shown_mid_sync_is_not_shown_again(self):
+        self.brain.put("alpha", "someone else's", owned=False)
+        self.write("alpha", skill_text("alpha"))         # collision notice
+        self.write("beta", skill_text("beta"))
+        self.write("gamma", skill_text("gamma"))
+        seen = []
+        orig = self.brain.tool
+        def tool(n, a):
+            if n == "create_page" and a["slug"] == "gamma":
+                seen.append(skills.take_pending(self.brain.url, self.domain, str(self.home)))
+            return orig(n, a)
+        self.brain.tool = tool
+        skills.sync(self.brain.url, "k", self.domain, "hermes/abc123", str(self.home))
+        seen.append(skills.take_pending(self.brain.url, self.domain, str(self.home)))
+        seen.append(skills.take_pending(self.brain.url, self.domain, str(self.home)))
+        joined = " ".join(seen)
+        self.assertEqual(joined.count("'alpha' was not synced"), 1)
+        self.assertEqual(seen[-1], "")
+
+    def test_overlapping_syncs_without_fcntl_create_once(self):
+        import sys
+        old = sys.modules.get("fcntl")
+        sys.modules["fcntl"] = None
+        def restore():
+            if old is None: sys.modules.pop("fcntl", None)
+            else: sys.modules["fcntl"] = old
+        self.addCleanup(restore)
+        self.brain.slow = 0.2
+        self.write("alpha", skill_text("alpha"))
+        ts = [threading.Thread(target=skills.sync, args=(self.brain.url, "k", self.domain, "a", str(self.home)))
+              for _ in range(2)]
+        [t.start() for t in ts]; [t.join(10) for t in ts]
+        self.assertEqual(self.brain.count("create_page"), 1)
+        self.assertEqual(self.rec("alpha").mode, Mode.SYNCED)
+
+    def test_slugs_match_the_servers_normalize_slug(self):
+        for raw, want in [(" D-019 ", "d-019"), ("norban  pricing_policy", "norban-pricing-policy"),
+                          ("ci-deploy-prod-v1.5.0", "ci-deploy-prod-v1-5-0"), ("ci-deploy-prod-v15.0", "ci-deploy-prod-v15-0"),
+                          ("LT-001 \u2605 Northstar", "lt-001-northstar"), ("---d-019---", "d-019"), ("a   --  b", "a-b"),
+                          ("\uff24-\uff10\uff11\uff19", "d-019"), ("\u2605\u2605\u2605", ""), ("   ", ""),
+                          ("it's fine", "its-fine")]:
+            self.assertEqual(skills.slugify(raw), want, raw)
+
+    def test_empty_name_falls_back_to_dir_name_else_is_skipped_with_a_notice(self):
+        self.write("x", skill_text("\u2605\u2605"), sub="My_Dir")
+        self.write("y", skill_text("\u2605"), sub="\u2605")
+        skipped = []
+        self.assertEqual(list(skills.scan(self.dir, skipped)), ["my-dir"])
+        self.assertEqual(skipped, ["\u2605"])
+        self.assertIn("not synced", self.run_sync())
 
     def test_overlapping_sync_is_skipped(self):
         self.write("alpha", skill_text("alpha"))

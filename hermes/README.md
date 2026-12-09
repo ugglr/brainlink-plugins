@@ -25,6 +25,8 @@ What syncs: every `SKILL.md` under `<hermes_home>/skills-brainlink` (setup point
 - Changed only here: the page is updated. Changed only in Brainlink: the file is rewritten. Changed in both: the file wins and the page history keeps the other edit (one notice).
 - A page of yours with the `hermesSync` mark and no local file (a fresh machine) is downloaded to `skills-brainlink/brainlink/<slug>/SKILL.md`. A teammate's page is never downloaded, pulled, updated or adopted, even if marked: the server must say the page is yours (`mine: true`, sent only on your own pages). Skill sync needs a Brainlink server that sends `mine` on page reads.
 - A local skill whose page already exists and is yours (for example after losing the state file) is adopted: same content, nothing is written; different content, the file wins.
+- A Brainlink server older than the ownership change (#891) answers a page create without `updatedAt`: the sync records nothing, stops with one notice ("this Brainlink server is too old for skill sync") and syncs no skills.
+- The slug is Brainlink's own normalization of the skill name (a name with no letters or digits falls back to the directory name; if that is empty too, the skill is skipped with a notice).
 - A synced skill whose page stops being yours (your page was deleted and a teammate reused the slug) is detached with one notice; nothing is touched.
 - A slug held by a page that is not yours, or of another kind, is skipped with one notice, and decided again every run, so it starts syncing once the blocker is gone.
 - A read-only key stops the sync with one notice and does not retry until the key changes. A rejected key stops it with one notice.
