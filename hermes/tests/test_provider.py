@@ -292,13 +292,21 @@ class CutTest(unittest.TestCase):
 
     def test_cut_never_splits_a_section(self):
         v = {"workingDomain": {"rules": [{"content": "R"}], "pickUpHere": "p" * 600}}
-        out = view.render(v, "t", "a", cap=400)
+        out = view.render(v, "t", "a", cap=600)
         self.assertNotIn("pppp", out)
         self.assertIn("workingDomain.pickUpHere", out.splitlines()[-1])
 
     def test_no_cut_no_note(self):
         out = view.render(VIEW, "t", "a")
         self.assertNotIn("left out", out)
+
+    def test_header_says_get_started_was_already_called(self):
+        out = view.render(VIEW, "t", "hermes/abc")
+        header = out.splitlines()[0]
+        self.assertIn("this is the result of get_started({ domain: 't', agent: 'hermes/abc' })", header)
+        self.assertIn("already called for you at session start", header)
+        self.assertIn("do not call it again this session", header)
+        self.assertIn("The rules below are binding", header)
 
 
 class SetupTest(unittest.TestCase):

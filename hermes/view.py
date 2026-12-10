@@ -64,7 +64,9 @@ def sections(view: dict) -> list:
 
 
 def render(view: dict, domain: str, agent: str, cap: int = CAP_BYTES) -> str:
-    header = f"Brainlink memory for domain '{domain}'. The rules below are binding; follow them before acting."
+    header = (f"Brainlink memory for domain '{domain}': this is the result of {get_started_call(domain, agent)}, "
+              "already called for you at session start, so do not call it again this session unless you need fresh state. "
+              "The rules below are binding; follow them before acting.")
     secs = sections(view)
     rule_names = {n for n, _ in RULE_SETS}
     size = lambda s: len(s.encode("utf-8")) + 1
