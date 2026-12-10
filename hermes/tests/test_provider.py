@@ -296,6 +296,17 @@ class CutTest(unittest.TestCase):
         self.assertNotIn("pppp", out)
         self.assertIn("workingDomain.pickUpHere", out.splitlines()[-1])
 
+    def test_inbox_hint_survives_a_long_resume_point(self):
+        hint = "brainlink_read({ tool: 'get_inbox' }); a `kind: 'key-notice'` item is a security alert: tell the user."
+        v = {"workingDomain": {"rules": [{"content": "KEEP ME"}], "pickUpHere": "p" * 11800},
+             "inbox": 2, "inboxHint": hint}
+        out = view.render(v, "t", "a")
+        self.assertLessEqual(len(out.encode()), view.CAP_BYTES)
+        lines = out.splitlines()
+        self.assertIn("inbox: 2", lines)
+        self.assertIn("inboxHint: " + json.dumps(hint, ensure_ascii=False), lines)
+        self.assertIn("workingDomain.pickUpHere", lines[-1])
+
     def test_no_cut_no_note(self):
         out = view.render(VIEW, "t", "a")
         self.assertNotIn("left out", out)

@@ -129,7 +129,8 @@ export function capBytes(text, max) {
 }
 
 // get_started as whole lines in priority order: the binding rule sets one rule
-// per line, then the resume point (pickUpHere), open threads, projects, stale
+// per line, then the inbox count and its hint (a key notice is a security alert),
+// then the resume point (pickUpHere), open threads, projects, stale
 // projects, the people map, then everything else in the order get_started sent
 // it. Over `max`, a rule is kept whole or left out, and every other section too,
 // so no cut lands inside either. Two fall back to a short form first: checkpoints
@@ -142,6 +143,8 @@ const RULE_SETS = [
   ['you.rules', 'binding in every domain'],
 ];
 const NEXT = [
+  'inbox',
+  'inboxHint',
   'workingDomain.pickUpHere',
   'workingDomain.openThreads',
   'workingDomain.projects',
