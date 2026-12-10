@@ -1699,6 +1699,29 @@ test('fitView: the rules come first, then pickUpHere, then the map, in that orde
   assert.match(text, /user rule one/);
 });
 
+test('fitView: the inbox count and its hint come before pickUpHere, so a long resume point never cuts a key-notice alert', () => {
+  const hint = "brainlink_read({ tool: 'get_inbox' }); a `kind: 'key-notice'` item is a security alert: tell the user.";
+  const rulesOnly = fitView({ workingDomain: { rules: ['domain rule'] }, you: { rules: ['user rule'] } }, 'acme', 'h', 9500);
+  const pickLine = (n) => Buffer.byteLength(`workingDomain.pickUpHere: ${JSON.stringify({ slug: 'resume', content: 'p'.repeat(n) })}`) + 1;
+  // Room after the rules: 600 bytes, a 400-byte pickUpHere, a 5,000-byte thread that never
+  // fits, and the cut note, which takes about 200 of the room. Before the fix pickUpHere
+  // takes its place first and the 131-byte hint no longer fits beside it; with the hint
+  // and count first, pickUpHere is the section cut.
+  const max = Buffer.byteLength(rulesOnly) + 1 + 600;
+  const view = {
+    workingDomain: { rules: ['domain rule'], pickUpHere: { slug: 'resume', content: 'p'.repeat(400 - pickLine(0)) }, openThreads: ['t'.repeat(5000)] },
+    you: { rules: ['user rule'] },
+    inbox: 2,
+    inboxHint: hint,
+  };
+  const text = fitView(view, 'acme', 'h', max);
+  assert.ok(Buffer.byteLength(text) <= max);
+  assert.match(text, /^inbox: 2$/m);
+  assert.ok(text.split('\n').includes(`inboxHint: ${JSON.stringify(hint)}`));
+  assert.doesNotMatch(text, /^workingDomain\.pickUpHere:/m);
+  assert.match(text.split('\n').at(-1), /left out to fit the hook limit: workingDomain\.pickUpHere/);
+});
+
 test('fitView: a map that cannot fit even as names is left out and named', () => {
   const view = mapView(3000);
   view.you.map.howToKeep = 'k'.repeat(900);

@@ -8,6 +8,7 @@ RULE_SETS = [
     ("you.rules", "binding in every domain"),
 ]
 NEXT = [
+    "inbox", "inboxHint",
     "workingDomain.pickUpHere", "workingDomain.openThreads", "workingDomain.projects",
     "workingDomain.staleProjects", "you.map", "workingDomain.pointers",
     "workingDomain.checkpoints", "skills", "fromSubagents", "workingDomain.lastWrite",
