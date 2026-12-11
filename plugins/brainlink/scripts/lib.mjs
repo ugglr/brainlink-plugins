@@ -149,6 +149,7 @@ const NEXT = [
   'inbox',
   'inboxHint',
   'proposedRules',
+  'workingDomain.team',
   'workingDomain.pickUpHere',
   'workingDomain.openThreads',
   'workingDomain.projects',
