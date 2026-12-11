@@ -7,8 +7,12 @@ RULE_SETS = [
     ("workingDomain.rules", "binding here; they win over you.rules on conflict"),
     ("you.rules", "binding in every domain"),
 ]
+# Listing proposed rules marks them shown to the user, which unlocks the confirm:
+# their lines are joined into one section, "proposedRules", kept or cut whole.
+PROPOSED = ["proposedRulesHint", "proposedRules", "proposedRulesTotal"]
 NEXT = [
     "inbox", "inboxHint",
+    "proposedRules",
     "workingDomain.pickUpHere", "workingDomain.openThreads", "workingDomain.projects",
     "workingDomain.staleProjects", "you.map", "workingDomain.pointers",
     "workingDomain.checkpoints", "skills", "fromSubagents", "workingDomain.lastWrite",
@@ -58,9 +62,16 @@ def sections(view: dict) -> list:
         if isinstance(items, list) and items:
             out.append((name, "\n".join([f"{name} ({why}):"] + [_rule_line(r) for r in items])))
     rule_names = {n for n, _ in RULE_SETS}
+    text = {n: f"{n}: {json.dumps(v, ensure_ascii=False)}" for n, v in flat.items()}
+    proposed = [n for n in PROPOSED if n in flat]
+    if proposed:
+        text["proposedRules"] = "\n".join(text[n] for n in proposed)
+        for n in proposed:
+            del flat[n]
+        flat["proposedRules"] = None
     order = [n for n in NEXT if n in flat] + [n for n in flat if n not in NEXT and n not in rule_names]
     for n in order:
-        out.append((n, f"{n}: {json.dumps(flat[n], ensure_ascii=False)}"))
+        out.append((n, text[n]))
     return out
 
 

@@ -142,9 +142,13 @@ const RULE_SETS = [
   ['workingDomain.rules', 'binding here; they win over you.rules on conflict'],
   ['you.rules', 'binding in every domain'],
 ];
+// Listing proposed rules marks them shown to the user, which unlocks the confirm:
+// their lines are joined into one section, `proposedRules`, kept or cut whole.
+const PROPOSED = ['proposedRulesHint', 'proposedRules', 'proposedRulesTotal'];
 const NEXT = [
   'inbox',
   'inboxHint',
+  'proposedRules',
   'workingDomain.pickUpHere',
   'workingDomain.openThreads',
   'workingDomain.projects',
@@ -238,6 +242,14 @@ export function fitView(view, domain, header, max, agent) {
       for (const [s, sv] of Object.entries(v)) add(`${k}.${s}`, sv);
     } else add(k, v);
   }
+  const lineOf = new Map([...sections].map(([n, v]) => [n, `${n}: ${JSON.stringify(v)}`]));
+  const proposed = PROPOSED.filter((n) => sections.has(n));
+  if (proposed.length) {
+    lineOf.set('proposedRules', proposed.map((n) => lineOf.get(n)).join('\n'));
+    const list = sections.get('proposedRules');
+    for (const n of proposed) sections.delete(n);
+    sections.set('proposedRules', list);
+  }
   const rules = RULE_SETS.map(([name, why]) => {
     const items = sections.get(name);
     return [`${name} (${why}):`, Array.isArray(items) ? items : []];
@@ -262,7 +274,7 @@ export function fitView(view, domain, header, max, agent) {
       else for (const r of items) if (!take(ruleLine(r))) rulesLeftOut++;
     }
     const namesLeftOut = rest.filter((n) => {
-      if (take(`${n}: ${JSON.stringify(sections.get(n))}`)) return false;
+      if (take(lineOf.get(n))) return false;
       const short = slugsLine(n, sections.get(n)) ?? mapLine(n, sections.get(n));
       return !(short && take(short));
     });

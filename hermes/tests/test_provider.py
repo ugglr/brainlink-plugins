@@ -307,6 +307,37 @@ class CutTest(unittest.TestCase):
         self.assertIn("inboxHint: " + json.dumps(hint, ensure_ascii=False), lines)
         self.assertIn("workingDomain.pickUpHere", lines[-1])
 
+    def test_proposed_rules_and_hint_lead_and_are_not_cut(self):
+        hint = "Ask the user about each proposed rule; confirm only on their explicit yes."
+        pr = [{"id": "r1", "slug": "p1", "domain": "t", "content": "Always squash", "createdAt": "2026-12-01", "binds": False}]
+        v = {"workingDomain": {"rules": [{"content": "KEEP ME"}], "pickUpHere": "p" * 11800},
+             "proposedRules": pr, "proposedRulesTotal": 1, "proposedRulesHint": hint}
+        out = view.render(v, "t", "a")
+        self.assertLessEqual(len(out.encode()), view.CAP_BYTES)
+        lines = out.splitlines()
+        self.assertIn("proposedRulesHint: " + json.dumps(hint, ensure_ascii=False), lines)
+        self.assertTrue(any(l.startswith("proposedRules: ") for l in lines))
+        self.assertIn("proposedRulesTotal: 1", lines)
+        self.assertIn("workingDomain.pickUpHere", lines[-1])
+        self.assertNotIn("proposedRules", lines[-1])
+
+    def test_proposed_rules_section_is_cut_whole_or_kept_whole(self):
+        v = {"workingDomain": {"rules": [{"content": "KEEP ME"}]},
+             "proposedRules": [{"id": "r1", "content": "x" * 300}], "proposedRulesTotal": 1,
+             "proposedRulesHint": "h" * 100, "skills": [{"slug": "s"}]}
+        base = len(view.render({"workingDomain": v["workingDomain"]}, "t", "a").encode())
+        cut = view.render(v, "t", "a", cap=base + 400)
+        body = "\n".join(cut.splitlines()[:-1])
+        for n in ("proposedRulesHint:", "proposedRules:", "proposedRulesTotal:"):
+            self.assertNotIn(n, body)
+        self.assertIn("proposedRules", cut.splitlines()[-1])
+        whole = view.render(v, "t", "a")
+        lines = whole.splitlines()
+        self.assertTrue(any(l.startswith("proposedRulesHint: ") for l in lines))
+        self.assertTrue(any(l.startswith("proposedRules: ") for l in lines))
+        self.assertIn("proposedRulesTotal: 1", lines)
+        self.assertNotIn("left out", whole)
+
     def test_no_cut_no_note(self):
         out = view.render(VIEW, "t", "a")
         self.assertNotIn("left out", out)

@@ -1722,6 +1722,55 @@ test('fitView: the inbox count and its hint come before pickUpHere, so a long re
   assert.match(text.split('\n').at(-1), /left out to fit the hook limit: workingDomain\.pickUpHere/);
 });
 
+test('fitView: proposed rules and their hint lead, are kept together and are never named as cut', () => {
+  const hint = 'Ask the user about each proposed rule; confirm only on their explicit yes.';
+  const proposedRules = [{ id: 'r1', slug: 'p1', domain: 'acme', content: 'Always squash merges', createdAt: '2026-12-01', binds: false }];
+  const view = {
+    workingDomain: { rules: ['domain rule'], pickUpHere: { slug: 'resume', content: 'p'.repeat(400) }, openThreads: ['t'.repeat(5000)] },
+    you: { rules: ['user rule'] },
+    proposedRules,
+    proposedRulesTotal: 1,
+    proposedRulesHint: hint,
+  };
+  const rulesOnly = fitView({ workingDomain: { rules: ['domain rule'] }, you: view.you }, 'acme', 'h', 100000);
+  const withProposed = fitView({ ...view, workingDomain: { rules: ['domain rule'] } }, 'acme', 'h', 100000);
+  const max = Buffer.byteLength(withProposed) + 1 + 600;
+  assert.ok(Buffer.byteLength(withProposed) > Buffer.byteLength(rulesOnly));
+  const text = fitView(view, 'acme', 'h', max);
+  const lines = text.split('\n');
+  assert.ok(Buffer.byteLength(text) <= max);
+  assert.ok(lines.includes(`proposedRulesHint: ${JSON.stringify(hint)}`));
+  assert.ok(lines.includes(`proposedRulesTotal: 1`));
+  assert.ok(lines.some((l) => l.startsWith('proposedRules: ')));
+  // The overflowing resume point is the section cut, not the proposals.
+  assert.doesNotMatch(text, /^workingDomain\.pickUpHere:/m);
+  assert.match(lines.at(-1), /left out to fit the hook limit: workingDomain\.pickUpHere/);
+  assert.doesNotMatch(lines.at(-1), /proposedRules/);
+});
+
+test('fitView: the proposed-rules section that does not fit is cut whole and named; when it fits all three are output', () => {
+  const view = {
+    workingDomain: { rules: ['r'] },
+    proposedRules: [{ id: 'r1', content: 'x'.repeat(300) }],
+    proposedRulesTotal: 1,
+    proposedRulesHint: 'h'.repeat(100),
+    skills: [{ slug: 's', whenToUse: 'w' }],
+  };
+  const base = Buffer.byteLength(fitView({ workingDomain: view.workingDomain }, 'acme', 'h', 100000));
+  // Room for the hint but not the whole section.
+  const cut = fitView(view, 'acme', 'h', base + 400).split('\n');
+  const body = cut.slice(0, -1).join('\n');
+  assert.doesNotMatch(body, /^proposedRulesHint:/m);
+  assert.doesNotMatch(body, /^proposedRules:/m);
+  assert.doesNotMatch(body, /^proposedRulesTotal:/m);
+  assert.match(cut.at(-1), /left out to fit the hook limit: .*proposedRules/);
+  const whole = fitView(view, 'acme', 'h', 100000);
+  assert.match(whole, /^proposedRulesHint:/m);
+  assert.match(whole, /^proposedRules:/m);
+  assert.match(whole, /^proposedRulesTotal: 1$/m);
+  assert.doesNotMatch(whole, /left out/);
+});
+
 test('fitView: a map that cannot fit even as names is left out and named', () => {
   const view = mapView(3000);
   view.you.map.howToKeep = 'k'.repeat(900);

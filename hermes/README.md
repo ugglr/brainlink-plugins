@@ -11,7 +11,7 @@ Setup asks for an API key (stored in `.env` as `BRAINLINK_API_KEY`), a working d
 
 ## What it does
 
-- At session start it makes one `get_started` call (5 s timeout) and puts the result in the system prompt: your rules first (labelled binding), then the inbox count and its hint, then the resume point, threads and the rest. Over 12,000 bytes, whole trailing sections are dropped and named in one closing line.
+- At session start it makes one `get_started` call (5 s timeout) and puts the result in the system prompt: your rules first (labelled binding), then the inbox count and its hint, then the proposed rules awaiting the user's confirmation with their hint and total, then the resume point, threads and the rest. Over 12,000 bytes, whole trailing sections are dropped and named in one closing line.
 - A new or resumed session refetches. A failed refetch keeps the previous text.
 - Cron runs get the same text.
 - Failures never raise. The prompt gets one line instead: key rejected, Brainlink unreachable (call `get_started` yourself, do not treat memory as empty), or the error Brainlink returned. A missing key or domain keeps the provider inactive (`hermes memory status` says which).
